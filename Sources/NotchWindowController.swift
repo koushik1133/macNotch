@@ -1826,7 +1826,12 @@ final class NotchWindowController: NSWindowController {
     /// Full screen with the island showing: the top two rows reveal macOS's
     /// menu bar, so they never open the island.
     private func isOnFullScreenMenuBarRow(_ mouse: NSPoint) -> Bool {
+        // On a display with a notch the menu bar has nothing under the
+        // housing: the pointer stopping at the top edge there (full-screen
+        // YouTube, Chrome, any app) must still open the island. Outside the
+        // housing the row stays the menu bar's.
         guard let geometry, placement.isFullScreen(placement.islandDisplayID) else { return false }
+        if geometry.hasNotch, hoverZone(at: mouse) == .housing { return false }
         return mouse.y >= geometry.screenTop - Self.fullScreenMenuBarRows
     }
 
