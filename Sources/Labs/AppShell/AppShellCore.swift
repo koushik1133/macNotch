@@ -1094,7 +1094,7 @@ enum AutomationCatalog {
             AutomationExample(url: "sparkv://diagnostics", title: "Crash & Hang Reports", detail: "The local report viewer."),
         ]),
         AutomationGroup(title: "Drawer", alwaysAllowed: false, items: [
-            AutomationExample(url: "sparkv://open?tab=tray", title: "Open the drawer on a tab", detail: "home, widgets, tray, today, converter, spaces, agents, flow, clicky, clipboard, focus, search, downloads, fans, files."),
+            AutomationExample(url: "sparkv://open?tab=tray", title: "Open the drawer on a tab", detail: "home, widgets, tray, today, converter, spaces, agents, flow, clicky, clipboard, focus, search, downloads, fans, files, dj, status, dev, menu-bar, colors."),
             AutomationExample(url: "sparkv://drawer/close", title: "Close the drawer", detail: ""),
             AutomationExample(url: "sparkv://toggle", title: "Open or close the drawer", detail: ""),
         ]),

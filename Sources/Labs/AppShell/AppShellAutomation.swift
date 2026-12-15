@@ -393,6 +393,7 @@ enum AppShellTabs {
         "file-drop": .fileDrop, "files": .fileDrop, "reply": .replyDrafter,
         "screen": .screen, "ask-screen": .screen, "prompt": .promptRefiner,
         "browser": .browser, "jobs": .jobs, "ui-audit": .uiAudit, "distance": .screenDistance,
+        "dj": .dj, "status": .status, "dev": .devStatus, "menu-bar": .menuBar, "colors": .colorPicker,
     ]
 
     static func tab(for slug: String) -> NotchState.Tab? { names[slug] }

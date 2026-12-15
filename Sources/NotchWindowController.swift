@@ -197,6 +197,13 @@ final class NotchWindowController: NSWindowController {
     private static let followPointerDelay: Duration = .seconds(1)
     /// Hover dwell while the display is full screen (even for Plain).
     private static let fullScreenHoverDwell: Duration = .milliseconds(150)
+    /// Looks after a declined hover while the pointer rests on the notch.
+    private static let hoverRetryLimit = 20
+    private var hoverRetryTask: Task<Void, Never>?
+    private var hoverRetries = 0
+    /// Follows the pointer only while SparkV itself is the active app.
+    private var activePointerTimer: Timer?
+    private var lastPolledPointer = NSPoint.zero
     /// A resting island woken from the top-edge strip shows first, then opens.
     private static let restingRevealDwell: Duration = .milliseconds(250)
     /// Rows at the top edge that belong to macOS's full-screen menu bar.
@@ -671,6 +678,9 @@ final class NotchWindowController: NSWindowController {
         hudObserver = nil
         eventMonitors.forEach(NSEvent.removeMonitor)
         eventMonitors.removeAll()
+        activePointerTimer?.invalidate()
+        activePointerTimer = nil
+        hoverRetryTask?.cancel()
         observers.forEach { $0.center.removeObserver($0.token) }
         observers.removeAll()
         collapseTask?.cancel()
@@ -1579,6 +1589,9 @@ final class NotchWindowController: NSWindowController {
                 DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak controller] in controller?.updateLevel() }
             }
         }
+        observe(NSApplication.didBecomeActiveNotification, on: .default) { $0.updateActivePointerTimer() }
+        observe(NSApplication.didResignActiveNotification, on: .default) { $0.updateActivePointerTimer() }
+        updateActivePointerTimer()
         // Fast user switching: nothing shows for the other user.
         observe(NSWorkspace.sessionDidResignActiveNotification, on: workspace) { $0.placement.setSessionActive(false) }
         observe(NSWorkspace.sessionDidBecomeActiveNotification, on: workspace) { $0.placement.setSessionActive(true) }
@@ -1745,7 +1758,18 @@ final class NotchWindowController: NSWindowController {
 
         // Local monitors only see events delivered to our own panel.
         if let pressMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown, handler: { [weak self] event in
-            MainActor.assumeIsolated { self?.pressBeganInPanel = true }
+            let target = event.windowNumber
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                // Settings, Spaces… are outside the drawer like any other
+                // app's window: a click there closes it.
+                if let pressed = NSApp.window(withWindowNumber: target), pressed !== self.window,
+                   pressed.styleMask.contains(.titled), pressed.level == .normal {
+                    self.handleClickOutside()
+                } else {
+                    self.pressBeganInPanel = true
+                }
+            }
             return event
         }) {
             eventMonitors.append(pressMonitor)
@@ -1828,10 +1852,13 @@ final class NotchWindowController: NSWindowController {
     private func isOnFullScreenMenuBarRow(_ mouse: NSPoint) -> Bool {
         // On a display with a notch the menu bar has nothing under the
         // housing: the pointer stopping at the top edge there (full-screen
-        // YouTube, Chrome, any app) must still open the island. Outside the
-        // housing the row stays the menu bar's.
+        // YouTube, Chrome, any app) must still open the island. Only asked
+        // while the pointer is on the island, so the rest of the row stays
+        // the menu bar's.
         guard let geometry, placement.isFullScreen(placement.islandDisplayID) else { return false }
-        if geometry.hasNotch, hoverZone(at: mouse) == .housing { return false }
+        // The same goes for the wings (music, a call, a timer): the island
+        // draws over the menu bar there, so nothing of it is reachable.
+        if geometry.hasNotch { return false }
         return mouse.y >= geometry.screenTop - Self.fullScreenMenuBarRows
     }
 
@@ -1839,6 +1866,7 @@ final class NotchWindowController: NSWindowController {
         // glance's onboarding/scan overlay sits above every window at the
         // notch; stay closed rather than drawing underneath it.
         if FaceUnlock.isUsingNotch {
+            noteBlockedHover("Face Unlock is using the notch")
             endThemeHover()
             if state.isExpanded { forceCollapse() }
             return
@@ -1853,6 +1881,7 @@ final class NotchWindowController: NSWindowController {
             // A ringing call passes through a hidden island (full screen):
             // its Accept and Decline still take clicks. Any other band lets go.
             if handleActivityBandPointer() { return }
+            noteBlockedHover("island hidden or hover ignored: \(visibility.reasons.map(\.rawValue).joined(separator: ", "))")
             endThemeHover()
             setRestingRevealed(false)
             updateClosedClickCapture(onIsland: false)
@@ -1862,6 +1891,7 @@ final class NotchWindowController: NSWindowController {
         // A menu bar manager's bar is over the island: it stepped aside
         // (faded, click-through) until the bar is gone.
         if !state.isExpanded, interaction.isSteppingAside {
+            noteBlockedHover("stepping aside for a menu bar manager")
             endThemeHover()
             setRestingRevealed(false)
             updateClosedClickCapture(onIsland: false)
@@ -1876,6 +1906,7 @@ final class NotchWindowController: NSWindowController {
         // The color loupe is up: don't open the drawer over the pixels being
         // picked (or let a pointer theme move under them).
         if colorPicker.isPicking {
+            noteBlockedHover("the color picker is open")
             endThemeHover()
             themeHover.setPointer(nil)
             return
@@ -1896,6 +1927,7 @@ final class NotchWindowController: NSWindowController {
         // The teleprompter plays right under the notch: reading it must not
         // open the island. Pause it (or hide it) to use the island again.
         if !state.isExpanded, TeleprompterController.shared.blocksIslandHover {
+            noteBlockedHover("the teleprompter is playing")
             endThemeHover()
             return
         }
@@ -1970,6 +2002,11 @@ final class NotchWindowController: NSWindowController {
         let onClosedIsland = !state.isExpanded && isPointerInHotZone()
         if !onClosedIsland { setHoverPrimed(false) }
         if pointerWasOnIsland, !onClosedIsland { interaction.pointerLeftIsland() }
+        if !onClosedIsland {
+            hoverRetryTask?.cancel()
+            hoverRetryTask = nil
+            hoverRetries = 0
+        }
         pointerWasOnIsland = onClosedIsland
         updateClosedClickCapture(onIsland: onClosedIsland)
         updateEscape()
@@ -1994,6 +2031,7 @@ final class NotchWindowController: NSWindowController {
         // Cheap checks on every move; the window list only right before opening.
         if let reason = hoverDeclineReason(at: mouse, checkPopups: false) {
             logHoverDecline(reason)
+            scheduleHoverRetry()
             if themeHover.isHovered, themePreviewTask == nil { themeHover.isHovered = false }
             return
         }
@@ -2014,6 +2052,7 @@ final class NotchWindowController: NSWindowController {
         case .openNow:
             if let reason = hoverDeclineReason(at: mouse, checkPopups: true) {
                 logHoverDecline(reason)
+                scheduleHoverRetry()
                 return
             }
             openFromHover()
@@ -2037,6 +2076,7 @@ final class NotchWindowController: NSWindowController {
                         self.hoverDwellTask = nil
                         if let reason = self.hoverDeclineReason(at: NSEvent.mouseLocation, checkPopups: true) {
                             self.logHoverDecline(reason)
+                            self.scheduleHoverRetry()
                             self.themeHover.isHovered = false
                             return
                         }
@@ -2048,6 +2088,50 @@ final class NotchWindowController: NSWindowController {
                 self?.hoverDwellTask = nil
             }
         }
+    }
+
+    /// A hover was declined for something that passes (a click on a browser
+    /// tab a moment ago, a menu, a popup). With the pointer resting on the
+    /// notch no further move would ask again, so look once more shortly, for
+    /// as long as it stays there (20 looks at most, until it leaves).
+    private func scheduleHoverRetry() {
+        guard hoverRetryTask == nil, hoverRetries < Self.hoverRetryLimit else { return }
+        hoverRetries += 1
+        hoverRetryTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(350))
+            guard !Task.isCancelled, let self else { return }
+            self.hoverRetryTask = nil
+            guard !self.state.isExpanded, self.isPointerInHotZone() else { return }
+            self.handlePointer()
+        }
+    }
+
+    /// macOS sends an app no outside-monitor events while it is the active
+    /// app, and its own windows don't ask for mouse moves: with Settings,
+    /// Spaces or Meeting Notes in front (or just closed, SparkV still
+    /// active) the notch never saw the pointer. While active, look at the
+    /// pointer itself; the timer exists only then.
+    private func updateActivePointerTimer() {
+        guard NSApp.isActive else {
+            activePointerTimer?.invalidate()
+            activePointerTimer = nil
+            return
+        }
+        guard activePointerTimer == nil else { return }
+        lastPolledPointer = NSEvent.mouseLocation
+        let timer = Timer(timeInterval: 1.0 / 20, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let mouse = NSEvent.mouseLocation
+                guard mouse != self.lastPolledPointer else { return }
+                self.lastPolledPointer = mouse
+                self.notePointer(time: ProcessInfo.processInfo.systemUptime)
+                self.handlePointer()
+            }
+        }
+        timer.tolerance = 0.02
+        RunLoop.main.add(timer, forMode: .common)
+        activePointerTimer = timer
     }
 
     /// Records a click anywhere (another app) in the top band near the notch.
@@ -2100,10 +2184,19 @@ final class NotchWindowController: NSWindowController {
                   let dict = info[kCGWindowBounds as String] as? NSDictionary,
                   let bounds = CGRect(dictionaryRepresentation: dict),
                   bounds.intersects(region) else { continue }
+            // As wide as the screen: a full-screen browser's toolbar and tab
+            // strip, or an overlay, not a popup the drawer would cover.
+            if layer != popUpMenuLevel, bounds.width >= screen.frame.width * 0.9 { continue }
             // Any app's open menu, or the frontmost app's floating panel/popover.
             if layer == popUpMenuLevel || pid == front { return true }
         }
         return false
+    }
+
+    /// The pointer is on the closed notch and something keeps it shut.
+    private func noteBlockedHover(_ reason: @autoclosure () -> String) {
+        guard !state.isExpanded, isPointerInHotZone() else { return }
+        logHoverDecline(reason())
     }
 
     /// One line per reason, at most every 5 s.
