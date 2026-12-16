@@ -123,7 +123,18 @@ final class AmbientLightController: NSObject, ObservableObject {
         rebuildPalette()
         updateOutputMonitor()
         prewarmEdgesIfNeeded()
+        AmbientYouTubeColors.shared.onChange = { [weak self] colors in
+            self?.videoColors = colors
+            self?.rebuildPalette()
+        }
+        AmbientYouTubeColors.shared.refresh()
     }
+
+    /// Something is playing or heard (YouTube mode samples only then).
+    var isAudioActive: Bool { isPlaying || engine.isHearingAudio }
+
+    /// Colors from a YouTube video (YouTube mode), nil when none is shown.
+    private var videoColors: [AmbientLightPalette.RGB]?
 
     /// Compiles the screen-edge shader in the background as soon as the
     /// edges are in use, so the first light never compiles on the main thread.
@@ -290,6 +301,7 @@ final class AmbientLightController: NSObject, ObservableObject {
             if self.wantsNotchOutset != self.settings.isActive { self.wantsNotchOutset = self.settings.isActive }
             let paletteKey = "\(self.settings.palette.rawValue)-\(self.settings.syncToAlbumColors)-\(self.settings.customColor)"
             if paletteKey != self.paletteKey { self.rebuildPalette() }
+            AmbientYouTubeColors.shared.refresh()
             if self.settings.edgeWidth != self.laidOutEdgeWidth {
                 self.laidOutEdgeWidth = self.settings.edgeWidth
                 self.edges.relayout()
@@ -650,6 +662,10 @@ final class AmbientLightController: NSObject, ObservableObject {
         var next = AmbientLightPalette.brand(settings.palette)
         if settings.syncToAlbumColors, let artwork, let fromArt = AmbientLightPalette.fromArtwork(artwork) {
             next = fromArt
+        }
+        // YouTube mode: the video's colors win while one is on screen.
+        if settings.youTubeColors, let videoColors, !videoColors.isEmpty {
+            next = AmbientLightPalette(colors: videoColors, fromArtwork: true)
         }
         palette = next
         discoPalette = .disco(base: next)

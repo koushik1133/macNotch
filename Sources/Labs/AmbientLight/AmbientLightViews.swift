@@ -53,6 +53,9 @@ struct AmbientLightSettingsView: View {
                         .foregroundStyle(SparkVTheme.textTertiary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                section("YouTube") {
+                    AmbientYouTubeModeRow()
+                }
                 section("Colors") {
                     Toggle("Match the Album Art", isOn: $settings.syncToAlbumColors)
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4), spacing: 8) {
@@ -416,6 +419,41 @@ struct AmbientLightSettingsSection: View {
                 }
             }
             .disabled(!settings.isEnabled)
+        }
+    }
+}
+
+/// Ambient Light › YouTube: colors from the video, waves from the sound.
+struct AmbientYouTubeModeRow: View {
+    @ObservedObject private var settings = AmbientLightSettings.shared
+    @ObservedObject private var permissions = PermissionCenter.shared
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Toggle("Colors from the Video", isOn: Binding(
+                get: { settings.youTubeColors },
+                set: { on in
+                    settings.youTubeColors = on
+                    if on, !permissions.isGranted(.screenRecording) {
+                        Task { await AmbientYouTubeColors.shared.requestPermission() }
+                    }
+                }
+            ))
+            Text("While a YouTube video is in front (in any browser, windowed or full screen), the light takes its colors from the picture; the waves still follow the sound. SparkV looks at a tiny preview of that window a few times a second. Nothing is saved or sent.")
+                .font(.system(size: 11))
+                .foregroundStyle(SparkVTheme.textTertiary)
+                .fixedSize(horizontal: false, vertical: true)
+            if settings.youTubeColors, !permissions.isGranted(.screenRecording) {
+                HStack(spacing: 8) {
+                    Text(permissions.screenRecordingNeedsRelaunch ? "Quit and reopen SparkV to finish allowing Screen Recording." : "Needs Screen Recording to see the video.")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(SparkVTheme.warning)
+                    if !permissions.screenRecordingNeedsRelaunch {
+                        Button("Allow…") { Task { await AmbientYouTubeColors.shared.requestPermission() } }
+                            .controlSize(.small)
+                    }
+                }
+            }
         }
     }
 }

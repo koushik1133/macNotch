@@ -152,6 +152,7 @@ final class AmbientLightSettings: ObservableObject {
         static let overFullScreen = "AmbientLight.overFullScreen"
         static let customColor = "AmbientLight.customColor"
         static let beatHaptics = "AmbientLight.beatHaptics"
+        static let youTubeColors = "AmbientLight.youTubeColors"
         static let startedCaptureOnce = "AmbientLight.startedCaptureOnce"
     }
 
@@ -180,6 +181,8 @@ final class AmbientLightSettings: ObservableObject {
     /// Optional (off by default): trackpad taps on the beat, like Music
     /// Haptics. Felt only with a finger on a Force Touch trackpad.
     @Published var beatHaptics: Bool { didSet { defaults.set(beatHaptics, forKey: Keys.beatHaptics) } }
+    /// YouTube mode: colors from the video on screen (needs Screen Recording).
+    @Published var youTubeColors: Bool { didSet { defaults.set(youTubeColors, forKey: Keys.youTubeColors) } }
     @Published var overFullScreen: Bool { didSet { defaults.set(overFullScreen, forKey: Keys.overFullScreen) } }
 
     /// The tap was started once after the user turned the feature on, so the
@@ -203,6 +206,7 @@ final class AmbientLightSettings: ObservableObject {
         let storedWidth = defaults.object(forKey: Keys.edgeWidth) as? Double
         edgeWidth = min(40, max(6, storedWidth ?? 16))
         overFullScreen = (defaults.object(forKey: Keys.overFullScreen) as? Bool) ?? true
+        youTubeColors = defaults.bool(forKey: Keys.youTubeColors)
         beatHaptics = defaults.bool(forKey: Keys.beatHaptics)
         let storedCustom = defaults.array(forKey: Keys.customColor) as? [Double] ?? []
         customColor = storedCustom.count == 3 ? storedCustom : [0.20, 0.55, 1.0]
