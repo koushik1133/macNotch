@@ -42,16 +42,14 @@ final class SystemKeyInterceptor {
     private let settings = HUDPlusSettings.shared
     /// Last brightness route, to log only when it changes.
     private var lastRoute: HUDBrightnessRoute?
-    /// Bluetooth outputs (AirPods) report stale levels for seconds after a
-    /// write, so presses step from the level last asked for, not a read-back.
-    private var volumeTarget: (device: AudioObjectID, level: Float, at: Date)?
-    private var pendingVolume: (device: AudioObjectID, level: Float)?
-    private var volumeWriteTask: Task<Void, Never>?
-    private var lastVolumeWrite = Date.distantPast
-    /// How long a press's level outlives what the device reports.
-    private static let volumeTargetLifetime: TimeInterval = 3
-    /// Key repeat is about 30 Hz; only the latest level goes to the device.
-    private static let volumeWriteInterval: TimeInterval = 0.12
+    /// Volume and mute keys, on their own thread (a busy main thread would
+    /// let macOS handle them as well).
+    private lazy var volumeKeys = VolumeKeyTap { [weak self] key in
+        guard let self else { return }
+        self.refreshVolumeKeys()
+        self.onHandled?(key)
+    }
+    private var volumeConfigWatch: AnyCancellable?
 
     var isActive: Bool { tap != nil }
 
@@ -66,10 +64,6 @@ final class SystemKeyInterceptor {
     func stop() {
         trustWatch = nil
         removeTap()
-        volumeWriteTask?.cancel()
-        volumeWriteTask = nil
-        pendingVolume = nil
-        volumeTarget = nil
     }
 
     /// A tap made before Accessibility was (re-)granted never sees keys, and
@@ -84,6 +78,8 @@ final class SystemKeyInterceptor {
     }
 
     private func removeTap() {
+        volumeConfigWatch = nil
+        volumeKeys.stop()
         if let runLoopSource {
             CFRunLoopRemoveSource(CFRunLoopGetMain(), runLoopSource, .commonModes)
         }
@@ -115,12 +111,24 @@ final class SystemKeyInterceptor {
         CGEvent.tapEnable(tap: tap, enable: true)
         self.tap = tap
         runLoopSource = source
+        // After the tap above, so it sits in front of it.
+        refreshVolumeKeys()
+        volumeKeys.start()
+        // Every setting the volume HUD depends on lives in the defaults.
+        volumeConfigWatch = NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)
+            .throttle(for: .seconds(0.5), scheduler: DispatchQueue.main, latest: true)
+            .sink { [weak self] _ in MainActor.assumeIsolated { self?.refreshVolumeKeys() } }
         AppLog.log("HUD: replacing the system volume/brightness pop-up")
         return true
     }
 
     fileprivate func reenable() {
         if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
+    }
+
+    /// The volume thread can't ask the main actor, so it keeps a copy.
+    private func refreshVolumeKeys() {
+        volumeKeys.update(.init(showsFeedback: showsFeedback(nil), divisions: settings.stepDivisions))
     }
 
     /// Returns true when the event was handled and must be swallowed.
@@ -130,32 +138,6 @@ final class SystemKeyInterceptor {
         else { return false }
 
         switch key.keyCode {
-        case SystemKeyEvent.mute:
-            guard showsFeedback(nil) else { return false }
-            // Without a mute control macOS knows best (it may hide the key).
-            guard let device = HUDVolumeControl.defaultOutput(), HUDVolumeControl.hasMute(device) else { return false }
-            if key.isKeyDown, !key.isRepeat {
-                HUDVolumeControl.setMuted(device, !HUDVolumeControl.isMuted(device))
-                onHandled?(key.keyCode)
-            }
-            return true
-        case SystemKeyEvent.soundUp, SystemKeyEvent.soundDown:
-            guard showsFeedback(nil) else { return false }
-            guard let device = HUDVolumeControl.defaultOutput(), HUDVolumeControl.canSetVolume(device),
-                  let current = HUDVolumeControl.volume(device) else { return false }
-            if key.isKeyDown {
-                let now = Date()
-                var base = current
-                if let target = volumeTarget, target.device == device,
-                   now.timeIntervalSince(target.at) < Self.volumeTargetLifetime {
-                    base = target.level
-                }
-                let level = Self.stepped(base, step: step, up: key.keyCode == SystemKeyEvent.soundUp)
-                volumeTarget = (device, level, now)
-                queueVolumeWrite(level, device: device)
-                onHandled?(key.keyCode)
-            }
-            return true
         case SystemKeyEvent.brightnessUp, SystemKeyEvent.brightnessDown:
             guard case .apply(let display) = brightnessRoute(), showsFeedback(display),
                   let current = brightness.read(display) else { return false }
@@ -166,35 +148,8 @@ final class SystemKeyInterceptor {
             }
             return true
         default:
-            return false
+            return false // volume and mute: VolumeKeyTap
         }
-    }
-
-    /// Writes at once, or at most every `volumeWriteInterval` with the latest level.
-    private func queueVolumeWrite(_ level: Float, device: AudioObjectID) {
-        pendingVolume = (device, level)
-        let wait = Self.volumeWriteInterval - Date().timeIntervalSince(lastVolumeWrite)
-        if wait <= 0 {
-            writePendingVolume()
-        } else if volumeWriteTask == nil {
-            volumeWriteTask = Task { [weak self] in
-                try? await Task.sleep(for: .seconds(wait))
-                guard !Task.isCancelled, let self else { return }
-                self.volumeWriteTask = nil
-                self.writePendingVolume()
-            }
-        }
-    }
-
-    private func writePendingVolume() {
-        guard let pending = pendingVolume else { return }
-        pendingVolume = nil
-        lastVolumeWrite = Date()
-        // Either volume key unmutes, like macOS, except on the way to 0 %.
-        if pending.level > 0, HUDVolumeControl.isMuted(pending.device) {
-            HUDVolumeControl.setMuted(pending.device, false)
-        }
-        HUDVolumeControl.setVolume(pending.device, pending.level)
     }
 
     /// Which display a brightness key is for and whether SparkV applies it.
