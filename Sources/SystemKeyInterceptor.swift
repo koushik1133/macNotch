@@ -44,11 +44,14 @@ final class SystemKeyInterceptor {
     private var lastRoute: HUDBrightnessRoute?
     /// Volume and mute keys, on their own thread (a busy main thread would
     /// let macOS handle them as well).
-    private lazy var volumeKeys = VolumeKeyTap { [weak self] key in
+    private lazy var volumeKeys = VolumeKeyTap(onHandled: { [weak self] key in
         guard let self else { return }
         self.refreshVolumeKeys()
         self.onHandled?(key)
-    }
+    }, onDeclined: { [weak self] in
+        // The pointer may have moved to a display that shows the HUD.
+        self?.refreshVolumeKeys()
+    })
     private var volumeConfigWatch: AnyCancellable?
 
     var isActive: Bool { tap != nil }

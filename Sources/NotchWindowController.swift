@@ -2102,6 +2102,12 @@ final class NotchWindowController: NSWindowController {
             guard !Task.isCancelled, let self else { return }
             self.hoverRetryTask = nil
             guard !self.state.isExpanded, self.isPointerInHotZone() else { return }
+            // Still blocked: wait again without starting the hover look, or
+            // a notch theme would pulse on every look.
+            if self.hoverDeclineReason(at: NSEvent.mouseLocation, checkPopups: true) != nil {
+                self.scheduleHoverRetry()
+                return
+            }
             self.handlePointer()
         }
     }
@@ -2186,7 +2192,9 @@ final class NotchWindowController: NSWindowController {
                   bounds.intersects(region) else { continue }
             // As wide as the screen: a full-screen browser's toolbar and tab
             // strip, or an overlay, not a popup the drawer would cover.
-            if layer != popUpMenuLevel, bounds.width >= screen.frame.width * 0.9 { continue }
+            // Only a strip: a tall one (a drop-down terminal, a presenter's
+            // overlay) is still something the drawer would cover.
+            if layer != popUpMenuLevel, bounds.width >= screen.frame.width * 0.9, bounds.height < 150 { continue }
             // Any app's open menu, or the frontmost app's floating panel/popover.
             if layer == popUpMenuLevel || pid == front { return true }
         }

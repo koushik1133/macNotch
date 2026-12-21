@@ -99,6 +99,7 @@ enum SparkVSettingsPanes {
             Section { TimerSettingsSection() }
             Section { WeatherSettingsSection() }
             Section { LauncherSettingsSection() }
+            ScreenDistancePaneSection()
             // ▸ Planner: add sections above this line
 
         case .shelf:
@@ -157,5 +158,16 @@ enum SparkVSettingsPanes {
             }
             // ▸ Advanced: add sections above this line
         }
+    }
+}
+
+/// Screen Distance's options (warning distance, how often it checks, the
+/// full-screen alert, calibration) had no place in Settings: the drawer
+/// page only has the switch and Calibrate.
+struct ScreenDistancePaneSection: View {
+    @EnvironmentObject private var controller: ScreenDistanceController
+
+    var body: some View {
+        SettingsCardRow { ScreenDistanceSettingsSection(controller: controller) }
     }
 }

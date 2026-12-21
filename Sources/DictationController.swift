@@ -687,7 +687,10 @@ final class DictationController: ObservableObject {
             AppLog.log("Dictation: transcript \(raw.count) chars")
             guard !raw.isEmpty else {
                 // A brief accidental hold with nothing said: end quietly.
-                if !recorder.heardVoice, !recorder.heardDigitalSilence, recorder.capturedSeconds < 1.2 {
+                // The first buffers of a just-opened mic are often all zeros,
+                // so a tap this short says nothing about the Microphone
+                // permission either.
+                if !recorder.heardVoice, recorder.capturedSeconds < 1.2 {
                     AppLog.log("Dictation: short hold with no speech, discarded")
                     SparkVHaptics.play(.stop)
                     self.resetToIdle()

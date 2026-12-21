@@ -73,7 +73,12 @@ final class VolumeKeyTap: @unchecked Sendable {
     /// Called on the main actor after a key was handled.
     private let onHandled: @MainActor @Sendable (Int) -> Void
 
-    init(onHandled: @escaping @MainActor @Sendable (Int) -> Void) {
+    /// A key was left to macOS because the copied setting said so.
+    private let onDeclined: @MainActor @Sendable () -> Void
+
+    init(onHandled: @escaping @MainActor @Sendable (Int) -> Void,
+         onDeclined: @escaping @MainActor @Sendable () -> Void = {}) {
+        self.onDeclined = onDeclined
         self.onHandled = onHandled
     }
 
@@ -143,6 +148,12 @@ final class VolumeKeyTap: @unchecked Sendable {
         guard let key = SystemKeyEvent(subtype: subtype, data1: data1),
               [SystemKeyEvent.soundUp, SystemKeyEvent.soundDown, SystemKeyEvent.mute].contains(key.keyCode) else { return false }
         let config = lock.withLock { self.config }
+        if !config.showsFeedback, key.isKeyDown, !key.isRepeat {
+            // The copy may be stale (it also depends on which display the
+            // pointer is on): have it read again for the next press.
+            let onDeclined = onDeclined
+            Task { @MainActor in onDeclined() }
+        }
         guard config.showsFeedback,
               let step = SystemKeyInterceptor.step(for: key.keyCode, flags: flags, divisions: config.divisions),
               let device = HUDVolumeControl.defaultOutput() else { return false }
@@ -151,6 +162,9 @@ final class VolumeKeyTap: @unchecked Sendable {
             guard HUDVolumeControl.hasMute(device) else { return false }
             if key.isKeyDown, !key.isRepeat {
                 queue.async { [self] in
+                    // A level still waiting to be written would unmute right
+                    // after this toggle: write it first.
+                    writePending()
                     HUDVolumeControl.setMuted(device, !HUDVolumeControl.isMuted(device))
                     report(key.keyCode)
                 }
