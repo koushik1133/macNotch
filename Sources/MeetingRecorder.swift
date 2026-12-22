@@ -655,6 +655,13 @@ final class MeetingMicCapture: @unchecked Sendable {
     private var onFailure: (@Sendable (String) -> Void)?
     private var isRunning = false
     private var restartAttempts = 0
+    /// The input format the running engine was started with.
+    private var startedFormat: AVAudioFormat?
+    /// Configuration changes arrive in bursts (AirPods switching to their
+    /// call mode sent one a second for a quarter of a minute, each restart
+    /// dropping a second of the meeting): one restart after they settle.
+    private var pendingRestart: DispatchWorkItem?
+    private static let restartSettle: TimeInterval = 0.4
 
     func start(
         onBuffer: @escaping @Sendable (AVAudioPCMBuffer) -> Void,
@@ -718,9 +725,35 @@ final class MeetingMicCapture: @unchecked Sendable {
             forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
         ) { [weak self] _ in
             guard let self else { return }
-            self.queue.async { self.restart() }
+            self.queue.async { self.scheduleRestart() }
         }
+        startedFormat = format
         AppLog.log("Meeting: microphone \(Int(format.sampleRate)) Hz, \(format.channelCount) ch")
+    }
+
+    /// Queue only. Waits for the burst of changes to end.
+    private func scheduleRestart() {
+        pendingRestart?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.pendingRestart = nil
+            self.restartIfNeeded()
+        }
+        pendingRestart = work
+        queue.asyncAfter(deadline: .now() + Self.restartSettle, execute: work)
+    }
+
+    /// Queue only. A change that left the engine running on the same input
+    /// format (another app opened or closed the device, the output moved)
+    /// needs nothing: restarting anyway only loses audio and can itself
+    /// cause the next change.
+    private func restartIfNeeded() {
+        guard isRunning else { return }
+        if let engine, engine.isRunning, let startedFormat {
+            let now = engine.inputNode.inputFormat(forBus: 0)
+            if now.sampleRate == startedFormat.sampleRate, now.channelCount == startedFormat.channelCount { return }
+        }
+        restart()
     }
 
     /// Queue only. The device changed (AirPods connected, USB mic unplugged, …).
@@ -746,6 +779,9 @@ final class MeetingMicCapture: @unchecked Sendable {
 
     /// Queue only.
     private func teardown() {
+        pendingRestart?.cancel()
+        pendingRestart = nil
+        startedFormat = nil
         if let observer {
             NotificationCenter.default.removeObserver(observer)
             self.observer = nil
