@@ -173,7 +173,10 @@ struct TimerControls: View {
                 SparkVHaptics.play(entry.isRunning ? .stop : .start)
                 timer.toggle(entry.itemID)
             }
-            TimerControlButton(symbol: "arrow.counterclockwise", help: "Reset") {
+            // Under way (running or paused): ✕ ends it, and it leaves the
+            // notch. ↺ stays for an idle Pomodoro, where it restarts the cycle.
+            TimerControlButton(symbol: entry.isIdle ? "arrow.counterclockwise" : "xmark",
+                               help: entry.isIdle ? "Reset" : "Stop \(entry.title)") {
                 SparkVHaptics.play(.stop)
                 timer.reset(entry.itemID)
             }
@@ -233,6 +236,13 @@ struct TimerPresetItems: View {
     let entry: TimerEntry
 
     var body: some View {
+        if !entry.isIdle {
+            Button("Stop \(entry.title)") {
+                SparkVHaptics.play(.stop)
+                timer.reset(entry.itemID)
+            }
+            Divider()
+        }
         if entry.isPrimary {
             Button("Pomodoro (\(Pomodoro.focusMinutes) / \(Pomodoro.shortBreakMinutes))") {
                 SparkVHaptics.play(.start)
@@ -657,6 +667,11 @@ struct TimerMenuItems: View {
         }
         Button(toggleTitle) { controller.toggle() }
             .disabled(!controller.isEnabled)
+        // Every timer under way, paused ones too: each stays in the notch
+        // until it is stopped.
+        ForEach(controller.activeEntries) { entry in
+            Button("Stop \(entry.title)") { controller.reset(entry.itemID) }
+        }
         Button("Start Pomodoro (\(Pomodoro.focusMinutes) / \(Pomodoro.shortBreakMinutes))") { controller.startPomodoro() }
             .disabled(!controller.isEnabled)
         Menu("Start Countdown") {
