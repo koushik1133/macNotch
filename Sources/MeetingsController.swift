@@ -1249,7 +1249,7 @@ final class MeetingsController: ObservableObject {
             tint: isNow ? SparkVTheme.red : nil,
             compactText: compactStatus,
             peekKey: isNow ? "now" : "soon"
-        ) {
+        ) { [weak self] in
             MeetingPeekBand(
                 title: title,
                 status: status,
@@ -1258,7 +1258,7 @@ final class MeetingsController: ObservableObject {
                 provider: provider,
                 appIcon: icon,
                 startText: startText,
-                onJoin: provider == nil ? nil : { [weak self] in self?.join(meeting) }
+                onJoin: provider == nil ? nil : { self?.join(meeting) }
             )
         }
         .interactive(provider != nil)
