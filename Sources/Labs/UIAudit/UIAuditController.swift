@@ -357,7 +357,7 @@ final class UIAuditController: ObservableObject {
 
     static func friendlyError(_ stderr: String) -> String? {
         if stderr.contains("Executable doesn't exist") || stderr.contains("browserType.launch") {
-            return "Playwright's Chromium is missing: in Terminal run `npx playwright-core install chromium` inside Vendor/ui-audit."
+            return "No browser to audit in. Install Google Chrome, or run in Terminal: npx playwright-core@1.66.1 install chromium"
         }
         if stderr.contains("ERR_MODULE_NOT_FOUND") || stderr.contains("Cannot find package") {
             return "Runner dependencies are missing: run `npm ci` in Vendor/ui-audit."

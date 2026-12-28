@@ -214,7 +214,7 @@ final class DevCIController: ObservableObject {
         notifiesFailures = defaults.object(forKey: Self.key("notify")) == nil ? true : defaults.bool(forKey: Self.key("notify"))
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 15
-        configuration.httpAdditionalHeaders = ["Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"]
+        configuration.httpAdditionalHeaders = ["Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2026-03-10"]
         session = URLSession(configuration: configuration)
     }
 

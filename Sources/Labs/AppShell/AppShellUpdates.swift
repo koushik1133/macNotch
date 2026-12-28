@@ -260,7 +260,7 @@ final class UpdateController: ObservableObject {
     nonisolated private static func fetchReleases() async -> Result<[GitHubRelease], UpdateCheckError> {
         var request = URLRequest(url: UpdatePolicy.releasesURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        request.setValue("2022-11-28", forHTTPHeaderField: "X-GitHub-Api-Version")
+        request.setValue("2026-03-10", forHTTPHeaderField: "X-GitHub-Api-Version")
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0"
         request.setValue("SparkV/\(version) (macOS)", forHTTPHeaderField: "User-Agent")
         let configuration = URLSessionConfiguration.ephemeral

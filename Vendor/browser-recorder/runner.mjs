@@ -93,13 +93,18 @@ export function riskyWords(flow) {
 const hostOf = (u) => { try { return new URL(u).host; } catch { return u; } };
 const targetKey = (st) => { const css = (st.selectors || []).filter((s) => s.kind === 'css'); return css.length ? css[css.length - 1].value : JSON.stringify(st.selectors?.[0] ?? null); };
 
+/// Google Chrome when Playwright's own Chromium isn't downloaded, so a flow
+/// works on any Mac that has Chrome.
+const CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+const pickBrowser = (wanted) => (wanted === 'chrome' || (!fs.existsSync(chromium.executablePath()) && fs.existsSync(CHROME)) ? 'chrome' : 'chromium');
+
 function launchOptions({ headless, browser }) {
   const opts = {
     headless: !!headless,
     viewport: headless ? { width: 1280, height: 800 } : null,
     args: ['--no-first-run', '--no-default-browser-check'],
   };
-  if (browser === 'chrome') opts.channel = 'chrome';
+  if (pickBrowser(browser) === 'chrome') opts.channel = 'chrome';
   return opts;
 }
 
@@ -476,7 +481,7 @@ async function main() {
   const nextStdin = async (ms) => { const end = now() + ms; while (!stdinLines.length && now() < end && !stopRequested) await new Promise((r) => { stdinWaiter = r; setTimeout(r, 200); }); return stdinLines.shift(); };
 
   if (cmd === 'check') {
-    const exe = chromium.executablePath();
+    const exe = pickBrowser('chromium') === 'chrome' ? CHROME : chromium.executablePath();
     const pkg = JSON.parse(fs.readFileSync(path.join(HERE, 'node_modules/playwright-core/package.json'), 'utf8'));
     stdoutEmit({ type: 'check', ok: fs.existsSync(exe), playwright: pkg.version, chromium: exe, node: process.version });
     return exitAfterFlush(0);

@@ -1,7 +1,7 @@
 # browser-recorder: runner protocol
 
-`runner.mjs` is a Node 18+ ES module. It uses **playwright-core 1.64.1**, pinned exactly because that version
-expects the installed Chromium build, `~/Library/Caches/ms-playwright/chromium-1248`. It has no postinstall
+`runner.mjs` is a Node 20+ ES module. It uses **playwright-core 1.66.1**, pinned exactly because that version
+expects the installed Chromium build, `~/Library/Caches/ms-playwright/chromium-1260`. It has no postinstall
 step that downloads browsers. Both `playwright-core` (Apache-2.0, © Microsoft) and its `LICENSE`/`NOTICE` files
 ship in `node_modules/playwright-core`. This runner (`runner.mjs`, `inject.js`) is MIT and was written
 for SparkV. No code from Automa (AGPL), Selenium IDE, UI.Vision or Healenium is included; see
@@ -11,7 +11,7 @@ for SparkV. No code from Automa (AGPL), Selenium IDE, UI.Vision or Healenium is 
 
 | Command | Purpose |
 |---|---|
-| `node runner.mjs check` | Prints `{"type":"check","ok":bool,"playwright":"1.64.1","chromium":"<path>","node":"v22…"}`. |
+| `node runner.mjs check` | Prints `{"type":"check","ok":bool,"playwright":"1.66.1","chromium":"<path>","node":"v22…"}`. |
 | `node runner.mjs record --profile DIR [--url URL] [--browser chrome] [--headless]` | Opens a persistent-profile browser and records until stopped. |
 | `node runner.mjs replay --flow FILE --profile DIR [--vars-stdin] [--csv FILE] [--allow-risky] [--shots DIR] [--step-timeout MS] [--continue-on-error] [--from STEP_ID] [--browser chrome] [--headless]` | Replays a flow. The exit code is 0 on success and 1 on failure. `--from` skips the steps before `STEP_ID` ("Replay from Here"); variables and risky words are then checked only from that step on, and a non-navigate first step opens its recorded `pageURL` in the fresh tab. |
 | `node runner.mjs risky --flow FILE` | Prints `{"type":"risky","words":[…],"variables":[…]}`. |

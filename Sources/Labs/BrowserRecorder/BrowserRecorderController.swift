@@ -355,7 +355,7 @@ final class BrowserRecorderController: ObservableObject {
     @discardableResult
     private func launch(arguments: [String], phase newPhase: Phase) -> Bool {
         guard let node = BRRunnerLocator.nodeExecutable() else {
-            lastError = "Node.js wasn't found. Install Node 18+ or set the BrowserRecorder.nodePath default."
+            lastError = "Node.js wasn't found. Install Node 20+ or set the BrowserRecorder.nodePath default."
             return false
         }
         guard let dir = BRRunnerLocator.runnerDirectory() else {
@@ -390,8 +390,8 @@ final class BrowserRecorderController: ObservableObject {
         case "check":
             sawTerminalEvent = true
             lastNotice = event.ok == true
-                ? "Ready: Playwright \(event.playwright ?? "?") with its Chromium."
-                : "Playwright \(event.playwright ?? "?") is installed but its Chromium is missing (\(event.chromium ?? "")). Install it with: npx playwright-core install chromium"
+                ? "Ready: Playwright \(event.playwright ?? "?") with \(event.chromium?.contains("Google Chrome") == true ? "Google Chrome" : "its Chromium")."
+                : "No browser to record in. Install Google Chrome, or run: npx playwright-core@1.66.1 install chromium"
 
         case "recording":
             break
@@ -462,7 +462,7 @@ final class BrowserRecorderController: ObservableObject {
 
     private func errorText(for event: BRRunnerEvent) -> String {
         switch event.code {
-        case "browserMissing": "Chromium for Playwright isn't installed. Run: npx playwright-core@1.64.1 install chromium"
+        case "browserMissing": "No browser to record in. Install Google Chrome, or run: npx playwright-core@1.66.1 install chromium"
         case "profileInUse": "The recorder's browser profile is already open. Close that browser window and try again."
         case "missingVariables": event.message ?? "Some variables have no value."
         case "needsConfirmation": "This flow needs confirmation before replaying."
