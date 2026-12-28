@@ -81,6 +81,10 @@ final class IslandInteractionController: ObservableObject {
     var onEscape: (() -> Void)?
     var onStepAsideChanged: ((Bool) -> Void)?
     var onWingClearanceChanged: ((IslandWingClearance) -> Void)?
+    /// An app is full screen on the island's display. macOS can leave an
+    /// empty menu bar strip there, so the window list alone can't tell.
+    var isFullScreen: () -> Bool = { false }
+    private var wasFullScreen = false
     /// Posts the "also at the notch" band (`ActivityCenter.post`).
     var postNotice: ((LiveActivity) -> Void)?
     /// Closes the drawer (the notch gap, the pinned bar, a swipe).
@@ -138,6 +142,8 @@ final class IslandInteractionController: ObservableObject {
         // display is plugged in.
         observe(NSWorkspace.didActivateApplicationNotification, on: workspace) { $0.sampleMenuBar(force: false) }
         observe(NSApplication.didChangeScreenParametersNotification, on: .default) { $0.sampleMenuBar(force: true) }
+        // Another desktop or a full-screen app: its menu bar may be hidden.
+        observe(NSWorkspace.activeSpaceDidChangeNotification, on: workspace) { $0.sampleMenuBar(force: false) }
         // Remapped, or a shortcut recorder wants the keys for a moment.
         observe(DrawerShortcutStore.didChangeNotification, on: .default) { $0.applyToggleHotkey() }
         refreshManagers()
@@ -154,11 +160,13 @@ final class IslandInteractionController: ObservableObject {
         observers.forEach { $0.center.removeObserver($0.token) }
         observers.removeAll()
         settingsObserver = nil
-        [coexistenceTask, stepAsideTask, sampleTask, followUpTask].forEach { $0?.cancel() }
+        [coexistenceTask, stepAsideTask, sampleTask, followUpTask, revealTask].forEach { $0?.cancel() }
         followUpTask = nil
         coexistenceTask = nil
         stepAsideTask = nil
         sampleTask = nil
+        revealTask = nil
+        isMenuBarRevealed = false
         if isSteppingAside { setSteppingAside(false) }
         IslandInteractionStore.setWingClearance(.unlimited)
         IslandWingRoom.shared.refresh()
@@ -287,6 +295,61 @@ final class IslandInteractionController: ObservableObject {
         }
     }
 
+    /// The menu bar slid in because the pointer went to the top edge
+    /// (auto-hidden, or in full screen).
+    private var isMenuBarRevealed = false
+    private var revealTask: Task<Void, Never>?
+    /// The room found last time the icons were seen: used at once when the
+    /// menu bar slides in, while they are being read again.
+    private var lastIconRoom: IslandWingClearance?
+
+    /// Every pointer move. At the top edge a hidden menu bar slides in, with
+    /// no event of its own: look for it until it is gone again.
+    func notePointer(_ mouse: CGPoint) {
+        guard revealTask == nil, settings.avoidMenuBarItems, menuBar.width > 0,
+              mouse.y >= menuBar.maxY - 3, mouse.x >= menuBar.minX, mouse.x <= menuBar.maxX,
+              isFullScreen() || Self.menuBarAutoHides else { return }
+        revealTask = Task { [weak self] in
+            var away = 0
+            while !Task.isCancelled, let self {
+                let bar = self.menuBar, primaryHeight = NSScreen.screens.first?.frame.height ?? 0
+                let shown = await Task.detached(priority: .userInitiated) {
+                    IslandWingClearance.showsMenuBar(windows: IslandWindowList.read(primaryHeight: primaryHeight), menuBar: bar)
+                }.value
+                if shown, !self.isMenuBarRevealed {
+                    self.isMenuBarRevealed = true
+                    AppLog.log("Island: menu bar slid in")
+                    if let room = self.lastIconRoom { self.applyClearance(room) }
+                    self.sampleMenuBar(force: true)
+                }
+                let isNear = NSEvent.mouseLocation.y >= bar.maxY - 45
+                away = isNear ? 0 : away + 1
+                // An open menu keeps the bar while the pointer is below it.
+                // Full screen can keep an empty strip: only the pointer tells.
+                if away >= 3, !shown || self.isFullScreen() { break }
+                try? await Task.sleep(for: .milliseconds(isNear || away < 3 ? 150 : 500))
+            }
+            guard let self else { return }
+            self.revealTask = nil
+            if self.isMenuBarRevealed {
+                self.isMenuBarRevealed = false
+                self.sampleMenuBar(force: true)
+            }
+        }
+    }
+
+    /// System Settings › Menu Bar › Automatically hide and show.
+    private static var menuBarAutoHides: Bool {
+        (CFPreferencesCopyAppValue("_HIHideMenuBar" as CFString, kCFPreferencesAnyApplication) as? NSNumber)?.boolValue ?? false
+    }
+
+    /// Full screen may have started or ended (the window controller calls
+    /// this with every visibility check).
+    func noteFullScreen() {
+        guard isFullScreen() != wasFullScreen else { return }
+        sampleMenuBar(force: true)
+    }
+
     private func sampleMenuBar(force: Bool) {
         guard settings.avoidMenuBarItems, housing.width > 0 else { return }
         if !force, Date().timeIntervalSince(lastSample) < 1 { return }
@@ -294,19 +357,41 @@ final class IslandInteractionController: ObservableObject {
         sampleTask?.cancel()
         let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
         let housing = housing, bar = menuBar
+        wasFullScreen = isFullScreen()
+        // Hidden until the pointer brings it in. macOS also shows an empty
+        // strip there for seconds around a full-screen switch, which the
+        // window list can't tell from the real menu bar.
+        let isHidden = (wasFullScreen || Self.menuBarAutoHides) && !isMenuBarRevealed
         let ownPID = ProcessInfo.processInfo.processIdentifier
         let frontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
         let readsMenus = PermissionCenter.shared.isGranted(.accessibility)
+        let pids = readsMenus
+            ? NSWorkspace.shared.runningApplications.map(\.processIdentifier).filter { $0 > 0 && $0 != ownPID }
+            : []
         sampleTask = Task { [weak self] in
-            let result = await Task.detached(priority: .utility) { () -> IslandWingClearance in
+            let (result, count) = await Task.detached(priority: .utility) { () -> (IslandWingClearance, Int) in
                 let windows = IslandWindowList.read(primaryHeight: primaryHeight)
-                let items = windows
+                // Full screen: no menu bar on this display, nothing to cover.
+                guard !isHidden, IslandWingClearance.showsMenuBar(windows: windows, menuBar: bar) else { return (.unlimited, 0) }
+                var items = windows
                     .filter { $0.pid != ownPID && $0.layer == IslandCoexistenceRules.statusLevel && $0.bounds.height <= bar.height + 2 }
                     .map(\.bounds)
+                if items.isEmpty, readsMenus {
+                    // macOS 27: icons have no windows of their own.
+                    items = IslandStatusItems.shared.frames(pids: pids, primaryHeight: primaryHeight)
+                    // Every menu bar has icons: finding none means they
+                    // couldn't be read, so take no room that may be theirs.
+                    if items.isEmpty { return (IslandWingClearance(leading: 0, trailing: 0), 0) }
+                }
                 let menus = readsMenus && frontPID != nil ? IslandAppMenus.maxX(pid: frontPID!, primaryHeight: primaryHeight, menuBar: bar) : nil
-                return IslandWingClearance.compute(housing: housing, menuBar: bar, items: items, appMenusMaxX: menus)
+                return (IslandWingClearance.compute(housing: housing, menuBar: bar, items: items, appMenusMaxX: menus), items.count)
             }.value
             guard !Task.isCancelled, let self else { return }
+            if count > 0 { self.lastIconRoom = result }
+            if result != self.wingClearance {
+                let room = { (v: CGFloat) in v < 10_000 ? "\(Int(v)) pt" : "free" }
+                AppLog.log("Island: \(count) menu bar icon(s); room left \(room(result.leading)), right \(room(result.trailing))")
+            }
             self.applyClearance(result)
         }
     }
@@ -553,7 +638,7 @@ enum IslandAppMenus {
         return edge
     }
 
-    private static func frame(of element: AXUIElement) -> CGRect? {
+    static func frame(of element: AXUIElement) -> CGRect? {
         var posRef: CFTypeRef?
         var sizeRef: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, kAXPositionAttribute as CFString, &posRef) == .success,

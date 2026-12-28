@@ -568,6 +568,12 @@ struct IslandWingClearance: Equatable, Sendable {
     /// Gap kept between a wing and the item next to it.
     static let margin: CGFloat = 6
 
+    /// The menu bar is on screen in this row: one window as wide as the
+    /// display, at the menu bar's level. Full-screen spaces have none.
+    static func showsMenuBar(windows: [IslandForeignWindow], menuBar: CGRect) -> Bool {
+        windows.contains { $0.layer == 24 && $0.bounds.height < 80 && $0.bounds.intersection(menuBar).width > menuBar.width * 0.9 }
+    }
+
     var isLimited: Bool { leading < 10_000 || trailing < 10_000 }
 
     /// - Parameters:

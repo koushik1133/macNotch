@@ -1658,7 +1658,10 @@ final class NotchWindowController: NSWindowController {
     /// is on the band (HUD, voice) while it is hidden, and its callbacks.
     private func connectPlacement() {
         placement.onLayoutNeeded = { [weak self] in self?.positionOverNotch() }
-        placement.onVisibilityNeeded = { [weak self] in self?.applyVisibility() }
+        placement.onVisibilityNeeded = { [weak self] in
+            self?.applyVisibility()
+            self?.interaction.noteFullScreen()
+        }
         placement.onHotkey = { [weak self] in self?.handleHideHotkey() }
         // A band can pass through a hidden island: re-decide when one comes or goes.
         let bandChanges: [AnyPublisher<Void, Never>] = [
@@ -1873,6 +1876,7 @@ final class NotchWindowController: NSWindowController {
         }
         let mouse = NSEvent.mouseLocation
         placement.fullScreen.noteActivity()
+        interaction.notePointer(mouse)
         if placement.settings.displayMode.followsPointer, !state.isExpanded { followPointer(to: mouse) }
         // Hidden, shown only for a band, or an excluded app is in front: no
         // hover and no drops. Hidden for full screen, the top edge can
@@ -2491,6 +2495,10 @@ final class NotchWindowController: NSWindowController {
         interaction.isPinned = { [weak self] in self?.state.isPinned ?? false }
         interaction.onStepAsideChanged = { [weak self] stepping in self?.stepAside(stepping) }
         interaction.onWingClearanceChanged = { [weak self] _ in self?.wingRoomChanged() }
+        interaction.isFullScreen = { [weak self] in
+            guard let self else { return false }
+            return self.placement.isFullScreen(self.placement.islandDisplayID)
+        }
         interaction.postNotice = { [weak self] activity in self?.activities.post(activity) }
         let hud = hud, media = media, notifications = notifications, dictation = dictation
         interaction.actions = IslandCoexistenceActions(
