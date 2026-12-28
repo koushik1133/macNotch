@@ -117,7 +117,7 @@ final class DevGitController: ObservableObject {
     @Published private(set) var repos: [DevRepo] = []
     @Published private(set) var scanned = false
     private var timer: Timer?
-    private static let hosts: Set<String> = ["zsh", "bash", "fish", "sh", "nu", "node", "python", "python3", "ruby",
+    private nonisolated static let hosts: Set<String> = ["zsh", "bash", "fish", "sh", "nu", "node", "python", "python3", "ruby",
                                             "Code Helper", "Cursor Helper", "claude", "codex", "gemini", "Xcode", "swift", "cargo", "go"]
 
     func beginViewing() {

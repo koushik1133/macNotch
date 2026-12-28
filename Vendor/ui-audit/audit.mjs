@@ -290,13 +290,17 @@ const openStep = (url) => `Open ${url} in a ${vpLabel()} viewport`;
 // ---------------------------------------------------------------------------
 // Browser setup
 
+// Google Chrome when Playwright's own Chromium isn't downloaded.
+const CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+const defaultBrowser = () => (!fs.existsSync(chromium.executablePath()) && fs.existsSync(CHROME) ? CHROME : undefined);
+
 async function launch() {
   const cfg = S.cfg;
   const args = ['--no-first-run', '--no-default-browser-check', '--disable-features=Translate,AutofillServerCommunication',
     '--deny-permission-prompts', `--window-size=${cfg.viewports[0].width + 16},${cfg.viewports[0].height + 120}`, ...cfg.extraBrowserArgs];
   S.browser = await chromium.launch({
     headless: !!cfg.headless, args, slowMo: cfg.slowMoMs || 0,
-    executablePath: cfg.executablePath || undefined,
+    executablePath: cfg.executablePath || defaultBrowser(),
   });
   S.browser.on('disconnected', () => { if (!S.closing) stop('browser window closed'); });
   S.context = await S.browser.newContext({

@@ -58,7 +58,7 @@ it sits at the top centre of the screen. The gear icon holds the settings and **
 | --- | --- |
 | On-device AI (summaries, recaps, Clicky without a key) | System Settings > Apple Intelligence & Siri > turn on Apple Intelligence (supported regions and languages) |
 | Faster AI that can see the screen | Get a free Groq API key at console.groq.com and paste it in Clicky's settings. It stays in your keychain. Without a key, nothing leaves your Mac. |
-| UI Audit and Browser Flows | Install Node.js (`brew install node`, or the installer from nodejs.org), then once: `npx playwright-core@1.64.1 install chromium` |
+| UI Audit and Browser Flows | Install Node.js (`brew install node`, or the installer from nodejs.org), then once: `npx playwright-core@1.66.1 install chromium` |
 
 ### If something goes wrong
 

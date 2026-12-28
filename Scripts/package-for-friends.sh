@@ -152,7 +152,7 @@ p() { print -r -- "$@"; }
   p "- Groq API key (free at console.groq.com): faster AI answers; paste it in"
   p "  Clicky's settings. It stays in your keychain."
   p "- UI Audit and Browser Flows need Node.js: brew install node"
-  p "  then once: npx playwright-core@1.64.1 install chromium"
+  p "  then once: npx playwright-core@1.66.1 install chromium"
   p
   p "Face Unlock uses an ArcFace model licensed for non-commercial use only."
   p "This copy is a free gift between friends; please don't sell it."

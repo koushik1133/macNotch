@@ -20,11 +20,11 @@ replays it on demand, and survives small UI changes.
 ```
 Swift (SparkV)                              Node (Vendor/browser-recorder)
 BrowserRecorderController ──spawn──▶ node runner.mjs record|replay ...
-   ▲   stdin: {"cmd":"stop"} / {"vars":{...}}      │ playwright-core 1.64.1 (= chromium-1248 installed)
+   ▲   stdin: {"cmd":"stop"} / {"vars":{...}}      │ playwright-core 1.66.1 (= chromium-1260 installed)
    └── stdout JSON lines: step / progress / healed / stepFailed / flow / done / error
 ```
 
-* **Pinning.** `playwright-core@1.64.1` declares chromium revision `1248`, and that revision is installed in
+* **Pinning.** `playwright-core@1.66.1` declares chromium revision `1260`, and that revision is installed in
   `~/Library/Caches/ms-playwright`. We use `playwright-core` rather than `playwright` because it has no
   postinstall step that downloads browsers.
 * **Record.** `launchPersistentContext(~/Library/Application Support/SparkV/BrowserRecorder/Profile)` opens a headed

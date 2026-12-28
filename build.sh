@@ -152,6 +152,15 @@ ln -sfn Versions/Current/Resources "$FW/Resources"
 cp "$A/bin/mediaremote-adapter.pl" "$ADAPTER_DIR/"
 cp "$A/LICENSE" "$ADAPTER_DIR/LICENSE"
 
+# Their npm packages aren't in git: restore the pinned versions when missing or
+# older than the lock file, and stop rather than ship a runner that can't run.
+for runner in ui-audit browser-recorder; do
+  R="Vendor/$runner"
+  if [[ ! -f "$R/node_modules/.package-lock.json" || "$R/package-lock.json" -nt "$R/node_modules/.package-lock.json" ]]; then
+    (cd "$R" && npm ci --ignore-scripts --no-audit --no-fund) || { echo "error: npm ci failed in $R"; exit 1; }
+    touch "$R/node_modules/.package-lock.json"
+  fi
+done
 # Node runners for the UI audit and the browser recorder (Playwright; the
 # machine's own node runs them). Their test sites stay out of the app.
 rsync -a --delete --exclude test Vendor/ui-audit/ "$STAGED/Contents/Resources/ui-audit/"

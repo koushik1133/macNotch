@@ -1677,7 +1677,8 @@ final class NowPlayingAdapter: @unchecked Sendable {
     /// `completion` gets the sender's exit status (-1 if it couldn't start),
     /// on an arbitrary queue.
     func send(_ commandID: Int, completion: (@Sendable (Int32) -> Void)? = nil) {
-        run(["send", String(commandID)], label: "command \(commandID)", completion: completion)
+        // --force: apps don't always list every command they accept.
+        run(["send", String(commandID), "--force"], label: "command \(commandID)", completion: completion)
     }
 
     /// Moves the Now Playing app to `micros` microseconds
