@@ -696,16 +696,20 @@ extension View {
     /// fades out at the wing's outer edge instead of being cut.
     func islandWingFit(content: CGFloat, wing: CGFloat, edge: HorizontalEdge) -> some View {
         let needed = content + NotchMetrics.wingInnerPadding + NotchMetrics.wingOuterPadding
-        return modifier(IslandWingFit(overflows: content > 0 && needed > wing + 0.5, edge: edge))
+        return modifier(IslandWingFit(overflows: content > 0 && needed > wing + 0.5, isTight: wing < 24, edge: edge))
     }
 }
 
 private struct IslandWingFit: ViewModifier {
     let overflows: Bool
+    /// No room for even a symbol: nothing shows, not a faded sliver.
+    let isTight: Bool
     let edge: HorizontalEdge
 
     func body(content: Content) -> some View {
-        if overflows {
+        if overflows, isTight {
+            content.opacity(0)
+        } else if overflows {
             content.mask {
                 HStack(spacing: 0) {
                     if edge == .leading {
