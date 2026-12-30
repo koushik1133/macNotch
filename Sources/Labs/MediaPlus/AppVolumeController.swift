@@ -13,8 +13,8 @@ import CoreAudio
 /// Safety: taps mute their app only while read (`.mutedWhenTapped`). A route
 /// that doesn't start, doesn't run, or delivers only silence while macOS
 /// withholds the audio is torn down at once, so an app is never left silent.
-/// Routes are torn down on sleep, on output changes (then rebuilt) and
-/// synchronously on quit.
+/// Routes are torn down on sleep, on output changes (then rebuilt) and on
+/// quit (sleep and quit wait for it, but never without a limit).
 @MainActor
 final class AppVolumeController: ObservableObject {
     static let shared = AppVolumeController()
@@ -106,6 +106,7 @@ final class AppVolumeController: ObservableObject {
             MainActor.assumeIsolated {
                 self?.isAsleep = true
                 self?.tearDownAll(reason: "sleep")
+                self?.waitForQueue()
             }
         }))
         observers.append((workspace, workspace.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
@@ -121,13 +122,23 @@ final class AppVolumeController: ObservableObject {
         evaluateMonitoring()
     }
 
-    /// Synchronous: every tap and aggregate is gone when this returns.
+    /// Every tap and aggregate is gone when this returns (bounded wait; the
+    /// taps would die with the process anyway).
     func stop() {
         isStarted = false
         for (center, token) in observers { center.removeObserver(token) }
         observers.removeAll()
-        stopMonitoring(synchronously: true)
+        stopMonitoring()
         tearDownAll(reason: "stop")
+        waitForQueue()
+    }
+
+    /// Waits for the HAL work queued so far (one limit for all of it). Core
+    /// Audio can stall while AirPods connect; the main thread must not.
+    private func waitForQueue() {
+        let done = DispatchSemaphore(value: 0)
+        queue.async { done.signal() }
+        _ = done.wait(timeout: .now() + 1.5)
     }
 
     /// The mixer (panel, settings) is on screen: list apps even without levels.
@@ -254,8 +265,8 @@ final class AppVolumeController: ObservableObject {
         refresh()
     }
 
-    /// Synchronous only on quit / stop; otherwise queued (no main-thread wait).
-    private func stopMonitoring(synchronously: Bool = false) {
+    /// Queued (no main-thread wait); `stop()` waits for it with a limit.
+    private func stopMonitoring() {
         guard isMonitoring else { return }
         isMonitoring = false
         let processes = watchedProcesses
@@ -278,7 +289,7 @@ final class AppVolumeController: ObservableObject {
             }
             deviceWatch.remove(queue: queue)
         }
-        if synchronously { queue.sync(execute: work) } else { queue.async(execute: work) }
+        queue.async(execute: work)
         watchedProcesses = []
         self.processBlock = nil
         self.systemBlock = nil
@@ -530,7 +541,8 @@ final class AppVolumeController: ObservableObject {
     }
 
     private func rebuildAll(reason: String) {
-        guard !routes.isEmpty else { return }
+        // A failed start left no route, only a problem: try it again too.
+        guard !routes.isEmpty || !problems.isEmpty else { return }
         AppLog.log("AppVolume: rebuilding routes (\(reason))")
         let ids = Array(routes.keys)
         for id in ids { stopRoute(id) }
@@ -554,8 +566,9 @@ final class AppVolumeController: ObservableObject {
         liveRoutes.removeAll()
         guard !all.isEmpty else { return }
         AppLog.log("AppVolume: removing \(all.count) route(s) (\(reason))")
-        // Synchronous: on quit and sleep nothing may be left behind.
-        queue.sync { for route in all { route.stop() } }
+        // Queued behind any start still in flight, so that route is stopped
+        // too (its completion also stops it once it isn't in `routes`).
+        queue.async { for route in all { route.stop() } }
         updateRows()
     }
 

@@ -299,15 +299,34 @@ enum HUDVolumeControl {
     }
 
     /// Volume elements to drive: the main element when settable, else channels 1 and 2.
-    private static func elements(_ device: AudioObjectID) -> [AudioObjectPropertyElement] {
+    ///
+    /// Bluetooth: the main element only. Just after AirPods connect, macOS
+    /// has left and right controls but no main one yet, and both read 100 %
+    /// whatever the real level is. Stepping from there wrote 100 % to them.
+    /// Without elements the volume keys stay macOS's until the real control
+    /// is there (about half a second).
+    static func elements(_ device: AudioObjectID) -> [AudioObjectPropertyElement] {
         if isSettable(device, kAudioDevicePropertyVolumeScalar, kAudioObjectPropertyElementMain) {
             return [kAudioObjectPropertyElementMain]
         }
+        if isBluetooth(device) { return [] }
         return [1, 2].filter { isSettable(device, kAudioDevicePropertyVolumeScalar, $0) }
     }
 
     static func canSetVolume(_ device: AudioObjectID) -> Bool {
         !elements(device).isEmpty
+    }
+
+    static func isBluetooth(_ device: AudioObjectID) -> Bool {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyTransportType,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var value: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, &value) == noErr else { return false }
+        return value == kAudioDeviceTransportTypeBluetooth || value == kAudioDeviceTransportTypeBluetoothLE
     }
 
     static func volume(_ device: AudioObjectID) -> Float? {
@@ -341,11 +360,9 @@ enum HUDVolumeControl {
 
     static func setMuted(_ device: AudioObjectID, _ muted: Bool) {
         var address = outputAddress(kAudioDevicePropertyMute, kAudioObjectPropertyElementMain)
-        guard AudioObjectHasProperty(device, &address) else {
-            // No mute control: emulate with volume 0.
-            if muted { setVolume(device, 0) }
-            return
-        }
+        // No mute control (AirPods that just connected): volume 0 instead
+        // would lose the level, with nothing to unmute.
+        guard AudioObjectHasProperty(device, &address) else { return }
         var value: UInt32 = muted ? 1 : 0
         AudioObjectSetPropertyData(device, &address, 0, nil, UInt32(MemoryLayout<UInt32>.size), &value)
     }

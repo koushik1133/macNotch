@@ -22,6 +22,9 @@ protocol WidgetVolumeBackend: AnyObject {
 @MainActor
 final class CoreAudioVolumeBackend: WidgetVolumeBackend {
     private var observedDevice: AudioObjectID = 0
+    /// What `valueListener` is registered for: the controls can change
+    /// before it is removed.
+    private var registeredAddresses: [AudioObjectPropertyAddress] = []
     private var deviceListener: AudioObjectPropertyListenerBlock?
     private var valueListener: AudioObjectPropertyListenerBlock?
     private var onChange: (@MainActor () -> Void)?
@@ -91,7 +94,9 @@ final class CoreAudioVolumeBackend: WidgetVolumeBackend {
             MainActor.assumeIsolated { self?.onChange?() }
         }
         for var address in Self.observedAddresses(device) {
-            AudioObjectAddPropertyListenerBlock(device, &address, .main, block)
+            if AudioObjectAddPropertyListenerBlock(device, &address, .main, block) == noErr {
+                registeredAddresses.append(address)
+            }
         }
         observedDevice = device
         valueListener = block
@@ -99,17 +104,22 @@ final class CoreAudioVolumeBackend: WidgetVolumeBackend {
 
     private func detachValueListeners() {
         if let valueListener, observedDevice != 0 {
-            for var address in Self.observedAddresses(observedDevice) {
+            for var address in registeredAddresses {
                 AudioObjectRemovePropertyListenerBlock(observedDevice, &address, .main, valueListener)
             }
         }
+        registeredAddresses = []
         valueListener = nil
         observedDevice = 0
     }
 
     private static func observedAddresses(_ device: AudioObjectID) -> [AudioObjectPropertyAddress] {
-        var list = elements(device).map { address(kAudioDevicePropertyVolumeScalar, $0) }
-        if hasMute(device) { list.append(address(kAudioDevicePropertyMute, kAudioObjectPropertyElementMain)) }
+        var volume = elements(device)
+        // AirPods just connected: their main controls appear a moment later.
+        let bluetooth = HUDVolumeControl.isBluetooth(device)
+        if volume.isEmpty, bluetooth { volume = [kAudioObjectPropertyElementMain] }
+        var list = volume.map { address(kAudioDevicePropertyVolumeScalar, $0) }
+        if bluetooth || hasMute(device) { list.append(address(kAudioDevicePropertyMute, kAudioObjectPropertyElementMain)) }
         return list
     }
 
@@ -128,10 +138,7 @@ final class CoreAudioVolumeBackend: WidgetVolumeBackend {
     }
 
     private static func elements(_ device: AudioObjectID) -> [AudioObjectPropertyElement] {
-        if isSettable(device, kAudioDevicePropertyVolumeScalar, kAudioObjectPropertyElementMain) {
-            return [kAudioObjectPropertyElementMain]
-        }
-        return [1, 2].filter { isSettable(device, kAudioDevicePropertyVolumeScalar, $0) }
+        HUDVolumeControl.elements(device)
     }
 
     static func volume(_ device: AudioObjectID) -> Float? {
@@ -290,9 +297,11 @@ final class VolumeKnobModel: ObservableObject {
     }
 
     func toggleMute() {
-        guard canMute else { return }
-        backend.setMuted(!isMuted)
-        isMuted.toggle()
+        // The device is the truth: the last state shown may be out of date.
+        let state = backend.read()
+        guard state.canMute else { return }
+        backend.setMuted(!state.muted)
+        isMuted = !state.muted
         haptics(isMuted ? .toggleOff : .toggleOn)
     }
 

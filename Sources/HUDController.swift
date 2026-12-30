@@ -542,8 +542,11 @@ final class HUDController: ObservableObject {
         switch interactionTarget() {
         case .volume:
             let unmute = value > 0
+            // The level was meant for this output: never write it to one
+            // that became the default since.
+            let expected = lastAudio?.deviceID
             Self.audioWriteQueue.async {
-                guard let device = HUDVolumeControl.defaultOutput(), HUDVolumeControl.canSetVolume(device) else { return }
+                guard let device = HUDVolumeControl.defaultOutput(), device == expected, HUDVolumeControl.canSetVolume(device) else { return }
                 HUDVolumeControl.setVolume(device, Float(value))
                 if unmute, HUDVolumeControl.isMuted(device) { HUDVolumeControl.setMuted(device, false) }
             }
@@ -587,7 +590,7 @@ final class HUDController: ObservableObject {
     private func toggleMute() {
         announceUntil = Date().addingTimeInterval(1)
         Self.audioWriteQueue.async {
-            guard let device = HUDVolumeControl.defaultOutput() else { return }
+            guard let device = HUDVolumeControl.defaultOutput(), HUDVolumeControl.hasMute(device) else { return }
             HUDVolumeControl.setMuted(device, !HUDVolumeControl.isMuted(device))
             // The mute listener posts the HUD.
         }
@@ -632,6 +635,12 @@ final class HUDController: ObservableObject {
             let previous = lastAudio
             lastAudio = state
             guard previous != nil, previous?.deviceID != state.deviceID else { return }
+            // A level set for the old output must not reach the new one.
+            // Cleared before ending the drag, which commits what is pending.
+            writeTask?.cancel()
+            writeTask = nil
+            pendingLevel = nil
+            if interaction.pointer.isDragging { interaction.end() }
             deviceCaptionUntil = Date().addingTimeInterval(Self.deviceDuration)
             postDevice(state)
         case .volumeChanged(let state, let forced):
@@ -1014,6 +1023,7 @@ final class AudioOutputMonitor: @unchecked Sendable {
             self?.deviceChanged()
         }
         deviceBlock = block
+        let bluetooth = HUDVolumeControl.isBluetooth(newDevice)
         let candidates: [(AudioObjectPropertySelector, AudioObjectPropertyElement)] = [
             (kAudioDevicePropertyVolumeScalar, kAudioObjectPropertyElementMain),
             (kAudioDevicePropertyVolumeScalar, 1),
@@ -1024,7 +1034,10 @@ final class AudioOutputMonitor: @unchecked Sendable {
         ]
         for (selector, element) in candidates {
             var address = AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioDevicePropertyScopeOutput, mElement: element)
-            guard AudioObjectHasProperty(newDevice, &address) else { continue }
+            // AirPods get their main controls a moment after they connect:
+            // listen for those from the start.
+            let mayAppearLater = bluetooth && element == kAudioObjectPropertyElementMain
+            guard mayAppearLater || AudioObjectHasProperty(newDevice, &address) else { continue }
             if AudioObjectAddPropertyListenerBlock(newDevice, &address, queue, block) == noErr {
                 deviceAddresses.append(address)
             }
@@ -1067,6 +1080,8 @@ final class AudioOutputMonitor: @unchecked Sendable {
         if let main = scalar(device, kAudioDevicePropertyVolumeScalar, kAudioObjectPropertyElementMain) {
             return min(1, max(0, main))
         }
+        // Left and right alone read 100 % on AirPods that just connected.
+        if HUDVolumeControl.isBluetooth(device) { return nil }
         let channels = [1, 2].compactMap { scalar(device, kAudioDevicePropertyVolumeScalar, AudioObjectPropertyElement($0)) }
         guard !channels.isEmpty else { return nil }
         return min(1, max(0, channels.reduce(0, +) / Float(channels.count)))

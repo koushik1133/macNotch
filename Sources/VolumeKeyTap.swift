@@ -184,7 +184,7 @@ final class VolumeKeyTap: @unchecked Sendable {
     private func press(up: Bool, step: Float, on newDevice: AudioObjectID, keyCode: Int) {
         if newDevice != device {
             device = newDevice
-            isBluetooth = Self.isBluetooth(newDevice)
+            isBluetooth = HUDVolumeControl.isBluetooth(newDevice)
             recent = []
             pending = nil
         }
@@ -226,18 +226,6 @@ final class VolumeKeyTap: @unchecked Sendable {
     private func report(_ keyCode: Int) {
         let onHandled = onHandled
         Task { @MainActor in onHandled(keyCode) }
-    }
-
-    private static func isBluetooth(_ device: AudioObjectID) -> Bool {
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioDevicePropertyTransportType,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        var value: UInt32 = 0
-        var size = UInt32(MemoryLayout<UInt32>.size)
-        guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, &value) == noErr else { return false }
-        return value == kAudioDeviceTransportTypeBluetooth || value == kAudioDeviceTransportTypeBluetoothLE
     }
 }
 
