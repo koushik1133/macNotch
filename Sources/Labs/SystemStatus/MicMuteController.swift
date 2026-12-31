@@ -15,8 +15,8 @@ import SwiftUI
 /// - Follows outside changes: unmuting in Audio MIDI Setup or another app
 ///   clears the badge.
 /// - Never leaves the mic silently dead: what SparkV changed is saved
-///   (`micMute.record`) and put back when SparkV quits, and at the next
-///   launch after a crash.
+///   (`micMute.record`, `micMute.pending`) and put back when SparkV quits,
+///   and at the next launch after a crash.
 /// - Changing HAL properties needs no Microphone permission. Zoom and Teams
 ///   may say "your mic is muted by the system" and keep their own button
 ///   unmuted.
@@ -70,9 +70,15 @@ final class MicMuteController: ObservableObject {
     /// (so a listener callback costs one or two property reads).
     private var controls = MicMuteHAL.Controls.none
     private var record: MicMuteRecord?
-    /// A record whose device went away before it could be put back: kept
-    /// (and persisted) until that UID shows up again.
-    private var pending: MicMuteRecord?
+    /// Records whose device went away before it could be put back: kept
+    /// (and persisted) until that UID shows up again. One per UID and method.
+    private var pending: [MicMuteRecord] = []
+    private static let pendingKey = "micMute.pending"
+    /// A SparkV mute on its way to the new input, whose controls aren't
+    /// there yet (AirPods need about half a second after connecting).
+    private var carryOrigin: Origin?
+    private var controlsTask: Task<Void, Never>?
+    private var pendingTask: Task<Void, Never>?
     private var systemListener: AudioObjectPropertyListenerBlock?
     private var devicesListener: AudioObjectPropertyListenerBlock?
     private var deviceListeners: [(object: AudioObjectID, address: AudioObjectPropertyAddress, block: AudioObjectPropertyListenerBlock)] = []
@@ -97,7 +103,13 @@ final class MicMuteController: ObservableObject {
     /// Puts back anything SparkV muted, then removes listeners and the hotkey.
     func stop() {
         guard isStarted else { return }
+        carryOrigin = nil
+        controlsTask?.cancel()
+        controlsTask = nil
         if mutedBySparkV { restore() }
+        retryPending()
+        pendingTask?.cancel()
+        pendingTask = nil
         isStarted = false
         hotkey.unregister()
         removeDeviceListeners()
@@ -123,11 +135,17 @@ final class MicMuteController: ObservableObject {
     @discardableResult
     private func apply(_ muted: Bool, origin newOrigin: Origin, feedback: Bool) -> Bool {
         guard isStarted else { return false }
+        // Asked to be live: don't mute the new input after all.
+        if !muted { carryOrigin = nil }
         if device == AudioObjectID(kAudioObjectUnknown) { attach(to: MicMuteHAL.defaultInputDevice(), carryMute: false) }
         guard device != AudioObjectID(kAudioObjectUnknown) else {
             AppLog.log("Mic Mute: no input device")
             if feedback { flash(text: "No microphone", muted: false) }
             return false
+        }
+        if controls.isEmpty {
+            loadControls()
+            readState()
         }
         var ok = true
         if muted {
@@ -135,10 +153,7 @@ final class MicMuteController: ObservableObject {
                 // Already ours: a user mute outranks a call's.
                 if newOrigin == .user { origin = .user }
             } else if let newRecord = MicMuteHAL.mute(device, controls: controls) {
-                record = newRecord
-                origin = newOrigin
-                persist()
-                mutedBySparkV = true
+                hold(newRecord, origin: newOrigin)
                 AppLog.log("Mic Mute: muted \(deviceName ?? "input") (\(newRecord.method.rawValue), \(newOrigin.rawValue))")
             } else {
                 ok = false
@@ -153,6 +168,7 @@ final class MicMuteController: ObservableObject {
             ok = MicMuteHAL.unmute(device, controls: controls, record: nil)
             AppLog.log("Mic Mute: unmuted \(deviceName ?? "input")\(ok ? "" : " (failed)")")
         }
+        retryPending()
         readState()
         postState(feedback: feedback && ok)
         return ok
@@ -190,18 +206,43 @@ final class MicMuteController: ObservableObject {
     }
 
     /// Switches to `newDevice`. With `carryMute`, a SparkV mute moves along:
-    /// the old device is put back and the new one muted.
+    /// the old device is put back and the new one muted, as soon as its
+    /// controls are there.
     private func attach(to newDevice: AudioObjectID?, carryMute: Bool) {
         let target = newDevice ?? AudioObjectID(kAudioObjectUnknown)
         guard target != device || deviceListeners.isEmpty else { return }
-        let wasMutedBySparkV = mutedBySparkV
-        let carriedOrigin = origin
-        if carryMute, wasMutedBySparkV { restore() }
-        removeDeviceListeners()
-        device = target
+        controlsTask?.cancel()
+        controlsTask = nil
         let known = target != AudioObjectID(kAudioObjectUnknown)
+        if carryMute, mutedBySparkV {
+            carryOrigin = origin ?? .user
+            if let record, known, MicMuteHAL.uid(target) == record.deviceUID {
+                // The same mic under a new object ID (AirPods reconnected):
+                // muted again below, never opened in between.
+                self.record = nil
+                mutedBySparkV = false
+                origin = nil
+                keepPending(record)
+                persist()
+            } else {
+                restore()
+            }
+        }
+        device = target
         deviceName = known ? MicMuteHAL.name(target) : nil
-        controls = known ? MicMuteHAL.controls(target) : .none
+        loadControls()
+        applyCarriedMute()
+        readState()
+        postState(feedback: false)
+        if known, controls.isEmpty || carryOrigin != nil { awaitControls() }
+        retryPending()
+    }
+
+    /// Reads the current device's controls and listens to them.
+    private func loadControls() {
+        removeDeviceListeners()
+        let target = device
+        controls = target != AudioObjectID(kAudioObjectUnknown) ? MicMuteHAL.controls(target) : .none
         canMute = !controls.isEmpty
         // Listen to exactly the controls in use: the mute elements, or the
         // volume elements only on devices without a mute (so an app's
@@ -210,15 +251,52 @@ final class MicMuteController: ObservableObject {
         if controls.mute.isEmpty {
             for element in controls.volume { addDeviceListener(target, kAudioDevicePropertyVolumeScalar, element) }
         }
-        if carryMute, wasMutedBySparkV, known, let newRecord = MicMuteHAL.mute(target, controls: controls) {
+    }
+
+    private func applyCarriedMute() {
+        guard let wish = carryOrigin, let newRecord = MicMuteHAL.mute(device, controls: controls) else { return }
+        hold(newRecord, origin: wish)
+        AppLog.log("Mic Mute: input switched to \(deviceName ?? "?"); muted it too")
+    }
+
+    /// The current device is muted by SparkV; `newRecord` undoes it.
+    private func hold(_ newRecord: MicMuteRecord, origin newOrigin: Origin) {
+        // Muted again while a record was still held: keep its real levels.
+        if let old = record, old.deviceUID == newRecord.deviceUID, old.method == newRecord.method {
+            record = newRecord.absorbing(old)
+        } else {
             record = newRecord
-            origin = carriedOrigin ?? .user
-            persist()
-            mutedBySparkV = true
-            AppLog.log("Mic Mute: input switched to \(deviceName ?? "?"); muted it too")
         }
-        readState()
-        postState(feedback: false)
+        origin = newOrigin
+        carryOrigin = nil
+        mutedBySparkV = true
+        persist()
+    }
+
+    /// A device that just connected has no controls for a moment: look again
+    /// 0.5 s and 1.5 s later, while it is still the input.
+    private func awaitControls() {
+        let target = device
+        controlsTask?.cancel()
+        controlsTask = Task { [weak self] in
+            for delay in [0.5, 1.0] {
+                try? await Task.sleep(for: .seconds(delay))
+                guard !Task.isCancelled, let self, self.isStarted, self.device == target else { return }
+                if self.controls.isEmpty || self.carryOrigin != nil { self.loadControls() }
+                self.applyCarriedMute()
+                self.readState()
+                self.postState(feedback: false)
+                if !self.controls.isEmpty, self.carryOrigin == nil { break }
+            }
+            guard let self else { return }
+            if self.carryOrigin != nil {
+                self.carryOrigin = nil
+                AppLog.log("Mic Mute: \(self.deviceName ?? "input") has no mute or input volume; not muted")
+                // The badge is gone and this one is live: say so.
+                self.flash(text: "Can't mute \(self.deviceName ?? "this mic")", muted: false)
+            }
+            self.retryPending()
+        }
     }
 
     private func addDeviceListener(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector, _ element: AudioObjectPropertyElement) {
@@ -241,8 +319,15 @@ final class MicMuteController: ObservableObject {
     }
 
     /// The mute or volume changed: maybe by us, maybe by someone else.
-    private func externalChange() {
+    private func externalChange(recheck: Bool = true) {
         guard isStarted else { return }
+        // A device on its way out can't be read, which counts as unmuted.
+        // Taking that for an outside unmute would lose the record, and the
+        // next input would come up live.
+        if mutedBySparkV, !MicMuteHAL.isReadable(device, controls: controls) {
+            if recheck { recheckState() }
+            return
+        }
         let wasMuted = isMuted
         readState()
         if mutedBySparkV, !isMuted {
@@ -252,8 +337,20 @@ final class MicMuteController: ObservableObject {
             record = nil
             persist()
             AppLog.log("Mic Mute: unmuted outside SparkV")
+            retryPending()
         }
         if wasMuted != isMuted { postState(feedback: false) }
+    }
+
+    /// The controls couldn't be read: look once more, if it is still the input.
+    private func recheckState() {
+        let target = device
+        controlsTask?.cancel()
+        controlsTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled, let self, self.device == target else { return }
+            self.externalChange(recheck: false)
+        }
     }
 
     private func readState() {
@@ -268,6 +365,7 @@ final class MicMuteController: ObservableObject {
     /// Puts back what SparkV changed. When the device is gone (AirPods put
     /// away), the record is kept, keyed by its UID, and applied when that
     /// device comes back, so a volume mute never strands it at zero.
+    /// Callers follow up with `retryPending()`, once `device` is settled.
     private func restore() {
         defer {
             mutedBySparkV = false
@@ -280,29 +378,34 @@ final class MicMuteController: ObservableObject {
             AppLog.log("Mic Mute: put back \(MicMuteHAL.name(target) ?? record.deviceUID)")
         } else {
             AppLog.log("Mic Mute: \(record.deviceUID) is gone; will put it back when it returns")
-            pending = record
-            watchForPendingDevice()
+            keepPending(record)
         }
         persist()
+    }
+
+    private func keepPending(_ saved: MicMuteRecord) {
+        if let index = pending.firstIndex(where: { $0.deviceUID == saved.deviceUID && $0.method == saved.method }) {
+            pending[index] = saved.absorbing(pending[index])
+        } else {
+            pending.append(saved)
+        }
     }
 
     /// A mute an earlier SparkV left behind (crash, force quit) is undone,
     /// now or when its device returns.
     private func recoverFromEarlierRun() {
-        guard let saved = MicMuteRecord.decode(UserDefaults.standard.data(forKey: MicMuteRecord.defaultsKey)) else { return }
-        if let target = MicMuteHAL.device(uid: saved.deviceUID),
-           MicMuteHAL.unmute(target, controls: MicMuteHAL.controls(target), record: saved) {
-            AppLog.log("Mic Mute: unmuted \(MicMuteHAL.name(target) ?? saved.deviceUID), left muted by an earlier run")
-            UserDefaults.standard.removeObject(forKey: MicMuteRecord.defaultsKey)
-        } else {
-            pending = saved
-            watchForPendingDevice()
-        }
+        let defaults = UserDefaults.standard
+        pending = defaults.data(forKey: Self.pendingKey).flatMap { try? JSONDecoder().decode([MicMuteRecord].self, from: $0) } ?? []
+        if let saved = MicMuteRecord.decode(defaults.data(forKey: MicMuteRecord.defaultsKey)) { keepPending(saved) }
+        guard !pending.isEmpty else { return }
+        AppLog.log("Mic Mute: an earlier run left a microphone muted; putting it back")
+        persist()
+        retryPending()
     }
 
     /// Listens to the device list only while a restore is pending.
     private func watchForPendingDevice() {
-        guard pending != nil, devicesListener == nil else { return }
+        guard !pending.isEmpty, devicesListener == nil else { return }
         var address = MicMuteHAL.address(kAudioHardwarePropertyDevices)
         let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
             MainActor.assumeIsolated { self?.retryPending() }
@@ -312,14 +415,56 @@ final class MicMuteController: ObservableObject {
         }
     }
 
-    private func retryPending() {
-        guard let saved = pending, let target = MicMuteHAL.device(uid: saved.deviceUID) else { return }
-        guard MicMuteHAL.unmute(target, controls: MicMuteHAL.controls(target), record: saved) else { return }
-        AppLog.log("Mic Mute: \(MicMuteHAL.name(target) ?? saved.deviceUID) is back; put its input back")
-        pending = nil
-        persist()
-        removeDevicesListener()
-        if target == device { readState(); postState(feedback: false) }
+    /// Puts back every pending device that is here. One whose controls
+    /// aren't there yet is tried again 0.5 s and 1.5 s later.
+    private func retryPending(reschedule: Bool = true) {
+        guard isStarted, !pending.isEmpty else { return }
+        var left: [MicMuteRecord] = []
+        var notReady = false
+        // The input may have switched already, with `attach` still to come.
+        let input = MicMuteHAL.defaultInputDevice()
+        let isSwitching = input != nil && input != device
+        for saved in pending {
+            guard let target = MicMuteHAL.device(uid: saved.deviceUID) else {
+                left.append(saved)
+                continue
+            }
+            if (target == device && carryOrigin != nil)
+                || (isSwitching && target == input && (carryOrigin != nil || mutedBySparkV)) {
+                // About to be muted again: settled after that.
+                left.append(saved)
+            } else if let current = record, current.deviceUID == saved.deviceUID {
+                // Muted again on purpose: opening it now would make it live.
+                // The current record puts it back (one made the other way
+                // waits until the current mute is lifted).
+                if current.method == saved.method {
+                    record = current.absorbing(saved)
+                } else {
+                    left.append(saved)
+                }
+            } else if MicMuteHAL.unmute(target, controls: MicMuteHAL.controls(target), record: saved) {
+                AppLog.log("Mic Mute: \(MicMuteHAL.name(target) ?? saved.deviceUID) is back; put its input back")
+            } else {
+                left.append(saved)
+                notReady = true
+            }
+        }
+        if left.count != pending.count {
+            pending = left
+            persist()
+            readState()
+            postState(feedback: false)
+        }
+        if pending.isEmpty { removeDevicesListener() } else { watchForPendingDevice() }
+        guard notReady, reschedule else { return }
+        pendingTask?.cancel()
+        pendingTask = Task { [weak self] in
+            for delay in [0.5, 1.0] {
+                try? await Task.sleep(for: .seconds(delay))
+                guard !Task.isCancelled else { return }
+                self?.retryPending(reschedule: false)
+            }
+        }
     }
 
     private func removeDevicesListener() {
@@ -329,9 +474,11 @@ final class MicMuteController: ObservableObject {
         self.devicesListener = nil
     }
 
-    /// The live record, else one still waiting for its device.
+    /// The live record and those still waiting for their device, apart, so
+    /// neither overwrites the other.
     private func persist() {
-        StatusDefaults.set((record ?? pending)?.encoded(), MicMuteRecord.defaultsKey)
+        StatusDefaults.set(pending.isEmpty ? nil : (try? JSONEncoder().encode(pending)), Self.pendingKey)
+        StatusDefaults.set(record?.encoded(), MicMuteRecord.defaultsKey)
     }
 
     // MARK: Hotkey
@@ -402,6 +549,19 @@ final class MicMuteController: ObservableObject {
             MicMuteBand(isMuted: muted, deviceName: name, message: text)
         }
         .titled("Microphone"))
+    }
+}
+
+private extension MicMuteRecord {
+    /// This record, with the levels of an `older` one for the same device
+    /// where this one only saved the zero SparkV had left there.
+    func absorbing(_ older: MicMuteRecord) -> MicMuteRecord {
+        guard method == .volume, older.method == .volume else { return self }
+        var merged = self
+        for (element, value) in older.savedVolumes where (savedVolumes[element] ?? 0) <= 0.001 {
+            merged.savedVolumes[element] = value
+        }
+        return merged
     }
 }
 
@@ -518,6 +678,14 @@ enum MicMuteHAL {
                               volume: controls.volume.map { getFloat(device, element: $0) })
     }
 
+    /// Every control in use answers (a disconnecting device's don't).
+    static func isReadable(_ device: AudioObjectID, controls: Controls) -> Bool {
+        if !controls.mute.isEmpty {
+            return controls.mute.allSatisfy { getUInt32(device, kAudioDevicePropertyMute, element: $0) != nil }
+        }
+        return !controls.volume.isEmpty && controls.volume.allSatisfy { getFloat(device, element: $0) != nil }
+    }
+
     /// Mutes `device`; returns what to undo, or nil when it can't be muted.
     static func mute(_ device: AudioObjectID, controls: Controls) -> MicMuteRecord? {
         let uid = uid(device) ?? "\(device)"
@@ -528,7 +696,9 @@ enum MicMuteHAL {
         guard !controls.volume.isEmpty else { return nil }
         var saved: [Int: Float] = [:]
         for element in controls.volume {
-            if let value = getFloat(device, element: element) { saved[Int(element)] = value }
+            // Unreadable is saved as zero, which is put back at a usable
+            // level; leaving it out would leave the mic at zero.
+            saved[Int(element)] = getFloat(device, element: element) ?? 0
         }
         let ok = controls.volume.map { setFloat(device, element: $0, 0) }.contains(true)
         return ok ? MicMuteRecord(deviceUID: uid, method: .volume, savedVolumes: saved, at: Date()) : nil

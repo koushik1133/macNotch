@@ -81,6 +81,8 @@ struct ModeSnapshot: Codable, Equatable, Sendable {
     var volume: Double?
     /// The output's mute state before the mode set a volume (nil: unknown).
     var volumeWasMuted: Bool?
+    /// The output `volume` was read from (nil: unknown, or an older snapshot).
+    var volumeDeviceUID: String?
     var darkMode: Bool?
     var brightness: Double?
     /// Bundle IDs this mode hid (apps that were already hidden aren't listed).

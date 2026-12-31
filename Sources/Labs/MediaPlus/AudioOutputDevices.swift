@@ -327,6 +327,10 @@ final class AudioOutputController: ObservableObject {
     /// AirPlay receivers are picked on the AirPlay device, which then becomes
     /// the output. Alerts follow when they were following the output.
     func select(_ device: AudioOutputDevice) {
+        // A new pick replaces headphones still connecting, also when it is
+        // the current output.
+        pendingConnect = nil
+        pendingID = nil
         guard !device.isCurrent else { return }
         AppLog.log("Media: switching output to “\(device.name)”")
         switch device.kind {
@@ -372,6 +376,8 @@ final class AudioOutputController: ObservableObject {
         }
         pendingID = id
         pendingConnect = (name, Date().addingTimeInterval(12))
+        // From the start: IOBluetooth may never call back.
+        schedulePendingExpiry()
         // Asynchronous open on the main run loop (IOBluetooth's own thread
         // model); the delegate reports the result.
         let finish: @MainActor (IOReturn) -> Void = { [weak self] status in
@@ -379,16 +385,19 @@ final class AudioOutputController: ObservableObject {
             self.connectDelegate = nil
             if status != kIOReturnSuccess {
                 AppLog.log("Media: connecting “\(name)” failed (\(status))")
-                self.pendingConnect = nil
-                self.pendingID = nil
-                self.show(error: "Couldn’t connect \(name)")
+                // A newer pick replaced this one: leave its state alone.
+                if self.pendingConnect?.name == name {
+                    self.pendingConnect = nil
+                    self.pendingID = nil
+                    self.show(error: "Couldn’t connect \(name)")
+                }
+            } else if self.pendingConnect?.name == name {
+                // Core Audio lists the headphones a moment after they
+                // connect: a slow connection still gets that time.
+                self.pendingConnect?.until = Date().addingTimeInterval(12)
+                self.schedulePendingExpiry()
             }
             self.refresh()
-            // Core Audio lists the headphones a moment after they connect.
-            Task { [weak self] in
-                try? await Task.sleep(for: .seconds(12.5))
-                self?.expirePendingConnect()
-            }
         }
         guard let device = IOBluetoothDevice(addressString: address) else {
             finish(kIOReturnNotFound)
@@ -408,7 +417,16 @@ final class AudioOutputController: ObservableObject {
         }) {
             pendingConnect = nil
             pendingID = nil
+            // Too late: they connected by themselves long after the pick.
+            guard Date() < pending.until else { return }
             select(device)
+        }
+    }
+
+    private func schedulePendingExpiry() {
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(12.5))
+            self?.expirePendingConnect()
         }
     }
 

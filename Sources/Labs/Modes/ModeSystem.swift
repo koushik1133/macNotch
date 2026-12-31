@@ -138,6 +138,8 @@ protocol ModeSystem: AnyObject {
     /// Whether the default output is muted (nil: unknown or no mute control).
     func outputMuted() -> Bool?
     func setOutputMuted(_ muted: Bool) throws
+    /// The default output's UID, the same after a reconnect (nil: unknown).
+    func outputDeviceUID() -> String?
 }
 
 extension ModeSystem {
@@ -146,6 +148,7 @@ extension ModeSystem {
     }
     func outputMuted() -> Bool? { nil }
     func setOutputMuted(_ muted: Bool) throws {}
+    func outputDeviceUID() -> String? { nil }
 }
 
 // MARK: - Live
@@ -279,6 +282,10 @@ final class LiveModeSystem: ModeSystem {
             throw ModeSystemError.unavailable("This output device can't be muted.")
         }
         ModeAudio.setMuted(device, muted)
+    }
+
+    func outputDeviceUID() -> String? {
+        ModeAudio.defaultOutput().flatMap { MPAudioHAL.string($0, kAudioDevicePropertyDeviceUID) }
     }
 
     func isDarkMode() -> Bool? {
@@ -619,10 +626,7 @@ enum ModeAudio {
     }
 
     private static func elements(_ device: AudioObjectID) -> [AudioObjectPropertyElement] {
-        if isSettable(device, kAudioDevicePropertyVolumeScalar, kAudioObjectPropertyElementMain) {
-            return [kAudioObjectPropertyElementMain]
-        }
-        return [1, 2].filter { isSettable(device, kAudioDevicePropertyVolumeScalar, $0) }
+        HUDVolumeControl.elements(device)
     }
 
     static func canSetVolume(_ device: AudioObjectID) -> Bool { !elements(device).isEmpty }

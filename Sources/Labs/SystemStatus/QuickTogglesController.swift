@@ -278,11 +278,15 @@ final class QuickTogglesController: ObservableObject {
             requestBluetoothAccess()
             return
         }
+        let shown = favoriteDevice
         refreshAudioDevices()
         guard let device = favoriteDevice else {
             show(.init(text: "Pair your AirPods in Bluetooth settings first.", action: .bluetoothSettings))
             return
         }
+        // The tile was out of date (it read "Connect", but they reconnected
+        // by themselves): show that, never disconnect them.
+        if device.isConnected, shown?.address != device.address || shown?.isConnected != true { return }
         busy.insert(.airPods)
         let connector = BluetoothAudioConnector(address: device.address, name: device.name)
         self.connector = connector

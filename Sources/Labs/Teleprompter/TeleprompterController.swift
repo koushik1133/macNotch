@@ -299,7 +299,8 @@ final class TeleprompterController: ObservableObject {
                 self.settings.voicePacing = false
                 return
             }
-            guard self.isPlaying else { return }
+            // Paused or switched off while the permission prompt was up.
+            guard self.isPlaying, self.settings.voicePacing else { return }
             let started = self.pacer.start({ [weak self] heard in
                 self?.heard(heard)
             }, onGiveUp: { [weak self] in
@@ -327,6 +328,12 @@ final class TeleprompterController: ObservableObject {
         guard next > voiceCursor else { return }
         voiceCursor = next
         voiceStatus = nil
+        // The last word was read: stop, so the microphone closes.
+        if !scriptWords.isEmpty, next >= scriptWords.count {
+            pause()
+            reachedEnd = true
+            return
+        }
         let target = lineOffset(forWord: max(0, next - 1))
         let now = Date()
         // Ease toward the spoken line rather than jumping.
@@ -542,6 +549,11 @@ final class TeleprompterVoicePacer {
     /// (it always reports an error) is ignored instead of restarting again.
     private var generation = 0
     private var restartTask: Task<Void, Never>?
+    private var observer: (any NSObjectProtocol)?
+    /// Waits for a burst of input changes (AirPods connecting) to settle.
+    private var configurationTask: Task<Void, Never>?
+    /// The input format the running engine was started with.
+    private var startedFormat: AVAudioFormat?
     private var backoff = TeleprompterRestartBackoff()
 
     /// False when on-device recognition isn't available for the language.
@@ -582,8 +594,16 @@ final class TeleprompterVoicePacer {
         }
         self.engine = engine
         self.request = request
+        startedFormat = format
         generation += 1
         let current = generation
+        // No queue: the engine posts from its own thread and must not wait
+        // for the main one.
+        observer = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.configurationChanged(current) }
+        }
         task = recognizer.recognitionTask(with: request) { [weak self] result, error in
             let words = result.map { $0.bestTranscription.segments.suffix(6).map { TeleprompterText.normalize($0.substring) } }
             let isFinal = result?.isFinal ?? false
@@ -601,6 +621,22 @@ final class TeleprompterVoicePacer {
             }
         }
         return true
+    }
+
+    /// The input device or its format changed: the engine usually stopped,
+    /// and recognition would just hear nothing from then on.
+    private func configurationChanged(_ current: Int) {
+        guard generation == current else { return }
+        configurationTask?.cancel()
+        configurationTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled, let self, self.generation == current else { return }
+            if let engine = self.engine, engine.isRunning, let started = self.startedFormat {
+                let now = engine.inputNode.inputFormat(forBus: 0)
+                if now.sampleRate == started.sampleRate, now.channelCount == started.channelCount { return }
+            }
+            self.restart(afterFailure: false)
+        }
     }
 
     /// A fresh task after a short pause. Recognition that fails again and
@@ -637,6 +673,11 @@ final class TeleprompterVoicePacer {
 
     private func teardown() {
         generation += 1
+        configurationTask?.cancel()
+        configurationTask = nil
+        startedFormat = nil
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+        observer = nil
         task?.cancel()
         task = nil
         request?.endAudio()

@@ -170,10 +170,13 @@ final class DJController: ObservableObject {
             self.pump = pump
             status = .running
             listenForOutputChanges(device: newRoute.outputID)
+            checkOutputIsCurrent(newRoute)
             startWatchdog()
             checkHealth(newRoute)
             AppLog.log("DJ: on (\(Int(newRoute.sampleRate)) Hz)")
             objectWillChange.send()
+            // App Volumes may have changed while the route was starting.
+            syncExclusions()
         }
     }
 
@@ -293,6 +296,25 @@ final class DJController: ObservableObject {
                     self.scheduleRebuild(after: 1.5, reason: "wake")
                 }
             }))
+        }
+    }
+
+    /// The output or its rate can change while the route starts, before the
+    /// listeners exist: compare once (HAL reads off the main thread).
+    private func checkOutputIsCurrent(_ started: DJRoute) {
+        DJAudio.queue.async {
+            let uid = try? AmbientProcessTapSource.defaultOutputUID()
+            let rate = AppGainRoute.nominalRate(of: MPAudioHAL.defaultOutput())
+            Task { @MainActor in
+                guard self.isOn, self.route === started else { return }
+                if let uid, uid != started.outputUID {
+                    self.rebuildAttempts = 0
+                    self.scheduleRebuild(after: 0.4, reason: "output changed")
+                } else if let rate, abs(rate - started.sampleRate) > 1, self.rebuildAttempts < 3 {
+                    self.rebuildAttempts += 1
+                    self.scheduleRebuild(after: 0.6, reason: "sample rate \(Int(rate)) Hz")
+                }
+            }
         }
     }
 

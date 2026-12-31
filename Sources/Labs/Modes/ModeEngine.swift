@@ -265,6 +265,7 @@ final class ModeEngine: ObservableObject {
                 snap.volume = current
                 // Setting a level unmutes the output; ending puts the mute back.
                 snap.volumeWasMuted = system.outputMuted()
+                snap.volumeDeviceUID = system.outputDeviceUID()
             }
             snap.noteApplied(.volume)
             store.saveSnapshot(snap)
@@ -491,7 +492,11 @@ final class ModeEngine: ObservableObject {
 
         case .volume:
             guard let volume = snap.volume else { return }
-            if environment {
+            // Another output has its own level: the old one doesn't fit it.
+            let sameOutput = snap.volumeDeviceUID == nil || snap.volumeDeviceUID == system.outputDeviceUID()
+            if environment, !sameOutput {
+                record("Volume left as is (the sound output changed)")
+            } else if environment {
                 do { try system.setOutputVolume(volume); record("Volume back to \(ModeAction.percent(volume)) %") } catch { fail("Restore Volume", error) }
                 if snap.volumeWasMuted == true {
                     do { try system.setOutputMuted(true); record("Sound muted again") } catch { fail("Restore Mute", error) }
@@ -499,6 +504,7 @@ final class ModeEngine: ObservableObject {
             }
             snap.volume = nil
             snap.volumeWasMuted = nil
+            snap.volumeDeviceUID = nil
 
         case .doNotDisturb:
             guard let off = snap.doNotDisturbOffShortcut else { return }

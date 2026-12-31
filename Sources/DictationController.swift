@@ -1102,6 +1102,12 @@ final class AudioCapture: @unchecked Sendable {
     private var onLevel: (@Sendable (Float) -> Void)?
     private var isRunning = false
     private var restartAttempts = 0
+    /// The input format the running engine was started with.
+    private var startedFormat: AVAudioFormat?
+    /// Configuration changes arrive in bursts (AirPods switching to their
+    /// call mode): one restart after they settle. Short, words are waiting.
+    private var pendingRestart: DispatchWorkItem?
+    private static let restartSettle: TimeInterval = 0.15
 
     // Stats and the kept audio: written on the audio thread, read on main (lock).
     private var bufferCount = 0
@@ -1203,8 +1209,33 @@ final class AudioCapture: @unchecked Sendable {
             forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
         ) { [weak self] _ in
             guard let self else { return }
-            self.queue.async { self.restart() }
+            self.queue.async { self.scheduleRestart() }
         }
+        startedFormat = format
+    }
+
+    /// Queue only. Waits for the burst of changes to end.
+    private func scheduleRestart() {
+        pendingRestart?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.pendingRestart = nil
+            self.restartIfNeeded()
+        }
+        pendingRestart = work
+        queue.asyncAfter(deadline: .now() + Self.restartSettle, execute: work)
+    }
+
+    /// Queue only. A change that left the engine running on the same input
+    /// format needs nothing: restarting anyway only loses audio and can
+    /// itself cause the next change.
+    private func restartIfNeeded() {
+        guard isRunning else { return }
+        if let engine, engine.isRunning, let startedFormat {
+            let now = engine.inputNode.inputFormat(forBus: 0)
+            if now.sampleRate == startedFormat.sampleRate, now.channelCount == startedFormat.channelCount { return }
+        }
+        restart()
     }
 
     /// Queue only. The input device or its format changed mid-recording.
@@ -1225,6 +1256,9 @@ final class AudioCapture: @unchecked Sendable {
 
     /// Queue only.
     private func teardown() {
+        pendingRestart?.cancel()
+        pendingRestart = nil
+        startedFormat = nil
         if let observer {
             NotificationCenter.default.removeObserver(observer)
             self.observer = nil
